@@ -1015,6 +1015,42 @@ function drawOverlayPlane(g) {
   perspective(); // restore the default perspective camera for the 3D scene
 }
 
+// Build a deterministic collage of tiles filling (x, y, w, h). The box is
+// recursively split along its longer side, then tiles are paired with images
+// sorted by aspect ratio so every image is cover-cropped as little as possible.
+function buildCollageTiles(images, x, y, w, h) {
+  const imgs = images.filter(img => img && img.width > 0 && img.height > 0);
+  if (imgs.length === 0) return [];
+  const rects = [];
+  (function split(count, rx, ry, rw, rh, depth) {
+    if (count <= 1) {
+      rects.push({ x: rx, y: ry, w: rw, h: rh });
+      return;
+    }
+    const first = Math.ceil(count / 2);
+    const second = count - first;
+    // Slight alternating bias breaks up grids into a more collage-like mosaic.
+    const bias = depth % 2 === 0 ? 0.07 : -0.07;
+    const frac = Math.min(0.75, Math.max(0.25, first / count + bias));
+    if (rw >= rh) {
+      const cutW = rw * frac;
+      split(first, rx, ry, cutW, rh, depth + 1);
+      split(second, rx + cutW, ry, rw - cutW, rh, depth + 1);
+    } else {
+      const cutH = rh * frac;
+      split(first, rx, ry, rw, cutH, depth + 1);
+      split(second, rx, ry + cutH, rw, rh - cutH, depth + 1);
+    }
+  })(imgs.length, x, y, w, h, 0);
+
+  const tiles = rects.slice().sort((a, b) => (a.w / a.h) - (b.w / b.h));
+  const sortedImgs = imgs.slice().sort((a, b) => (a.width / a.height) - (b.width / b.height));
+  return tiles.map((tile, i) => ({
+    img: sortedImgs[i],
+    x: tile.x, y: tile.y, w: tile.w, h: tile.h,
+  }));
+}
+
 function handleProjectOverlayClick(x, y) {
   if (!projectMode || selectedProjectId < 0) return;
   // Check image/video thumbnail bounds (same as mouseClicked)
@@ -1571,7 +1607,46 @@ function draw() {
     g.fill(tTurquoise);
     g.rect(0, 0, width, height);
 
-    // centered border
+    // ── collage background (clipped to the inside of the modal box) ──
+    const collageImages = [];
+    if (projectImages[selectedProjectId]) collageImages.push(projectImages[selectedProjectId]);
+    for (const img of (projectMoreImages[selectedProjectId] || [])) {
+      if (img) collageImages.push(img);
+    }
+    const seenCollage = new Set();
+    const uniqueCollageImages = collageImages.filter(img => {
+      if (!img || seenCollage.has(img)) return false;
+      seenCollage.add(img);
+      return true;
+    });
+    g.push();
+    g.drawingContext.save();
+    g.drawingContext.beginPath();
+    g.drawingContext.rect(boxX, boxY, boxW, boxH);
+    g.drawingContext.clip();
+    // dark teal base so transparent/unloaded areas still read as the modal
+    g.noStroke();
+    g.fill(15, 50, 48);
+    g.rect(boxX, boxY, boxW, boxH);
+    const collageTiles = buildCollageTiles(uniqueCollageImages, boxX, boxY, boxW, boxH);
+    for (const tile of collageTiles) {
+      const img = tile.img;
+      const imgAspect = img.width / img.height;
+      const tileAspect = tile.w / tile.h;
+      let sx = 0, sy = 0, sw = img.width, sh = img.height;
+      if (imgAspect > tileAspect) {
+        sw = img.height * tileAspect;
+        sx = (img.width - sw) / 2;
+      } else {
+        sh = img.width / tileAspect;
+        sy = (img.height - sh) / 2;
+      }
+      g.image(img, tile.x, tile.y, tile.w, tile.h, sx, sy, sw, sh);
+    }
+    g.drawingContext.restore();
+    g.pop();
+
+    // centered border (drawn over the collage)
     g.strokeWeight(4);
     g.stroke(magenta);
     g.noFill();
@@ -1609,10 +1684,8 @@ function draw() {
     // off-center — so draw it exactly at the button's center instead
     g.text('back', backBtnX + backBtnW / 2, backBtnY + backBtnH / 2);
 
-    // project name — centered in the box (drawn line-by-line so each line is
-    // truly centered; p5 can't center wrapped text with a maxWidth reliably)
-    g.fill(gold);
-    g.noStroke();
+    // project name layout — centered in the box (drawn line-by-line after the
+    // text scrims are painted so the scrim can hug the actual title width)
     // Title type scale: like typeScale but with a lower floor (600px instead of
     // 1000px), so titles scale down on mobile/small viewports instead of being
     // held at the 1000px size. At >= 600px it's 1, so mid/large screens are
@@ -1625,13 +1698,9 @@ function draw() {
     g.textLeading(titleLineH);
     const titleY = backBtnY + backBtnH + width * 0.02 * boxScale * titleScale;
     const titleLines = wrapLines(proj.name, boxW - margin * 2);
-    g.textAlign(CENTER, TOP);
-    for (let i = 0; i < titleLines.length; i++) {
-      g.text(titleLines[i], boxX + boxW / 2, titleY + i * titleLineH);
-    }
 
     // description area (uses bigger descMargin)
-    g.fill(0);
+    g.textFont(descFont);
     g.textSize(width * DESC_TEXT_RATIO * boxScale * typeScale);
     g.textLeading(width * DESC_LINE_RATIO * boxScale * typeScale);
     const descX = boxX + descMargin;
@@ -1645,8 +1714,6 @@ function draw() {
     g.textFont(descFont);
     const lineH = width * DESC_LINE_RATIO * boxScale * typeScale;
     const paraGap = lineH * 0.6;
-    const imageMaxH = height * 0.3 * boxScale;
-    const imageGap = width * 0.01 * boxScale; // gap between images in a row
     const markerRe = /^\[(image|videothumb):([\d,]+)\]$/;  // "[image:0,1]" or "[videothumb:0]"
     const splitRe = /(\[(?:image|videothumb):[\d,]+\])/;
     const sentenceRe = /(?<=\.)\s+(?=[A-Z0-9])/; // split after period + space + capital/digit
@@ -1780,49 +1847,57 @@ function draw() {
     // ── measurement pass ──────────────────────────────────────
     let totalTextH = 0;
 
-    // primary (main) image at the top of the description area
-    // (skip if the project has a video — the user handles those manually)
-    const mainImg = (!proj.video) ? projectImages[selectedProjectId] : null;
-    let mainImgH = 0;
-    if (mainImg && mainImg.width > 0) {
-      mainImgH = Math.min(descW / (mainImg.width / mainImg.height), imageMaxH);
-      totalTextH += mainImgH + paraGap;
-    }
-
     for (let para of paragraphs) {
       const parts = para.split(splitRe);
       for (let part of parts) {
         if (!part || !part.trim()) continue;
-        const m = part.match(markerRe);
-        if (m) {
-          const indices = m[2].split(',').map(s => parseInt(s.trim()));
-          const imgCount = indices.length;
-          if (imgCount === 0) continue;
-          const totalGap = imageGap * (imgCount - 1);
-          const colW = (descW - totalGap) / imgCount;
-          let rowH = 0;
-          for (let idx of indices) {
-            const img = projectMoreImages[selectedProjectId]?.[idx];
-            if (img && img.width > 0) {
-              const aspect = img.width / img.height;
-              rowH = Math.max(rowH, Math.min(colW / aspect, imageMaxH));
-            }
-          }
-          totalTextH += rowH + paraGap;
-        } else {
-          // text — split into sentences so each starts on its own line
-          const sentences = part.split(sentenceRe);
-          for (let i = 0; i < sentences.length; i++) {
-            const s = sentences[i].trim();
-            if (!s) continue;
-            totalTextH += layoutLinkSegments(tokenizeInlineLinks(s), descW).length * lineH;
-            totalTextH += paraGap; // double break after every period
-          }
+        if (part.match(markerRe)) continue; // markers live in the collage now
+        // text — split into sentences so each starts on its own line
+        const sentences = part.split(sentenceRe);
+        for (let i = 0; i < sentences.length; i++) {
+          const s = sentences[i].trim();
+          if (!s) continue;
+          totalTextH += layoutLinkSegments(tokenizeInlineLinks(s), descW).length * lineH;
+          totalTextH += paraGap; // double break after every period
         }
       }
     }
     const scrollMax = Math.max(0, totalTextH - descH);
     projectScrollY = constrain(projectScrollY, 0, scrollMax);
+
+    // ── text scrims + title (scrims sit only under the text, not the whole
+    // collage) ────────────────────────────────────────────────
+    const titlePadX = width * 0.025 * boxScale * titleScale;
+    const titlePadY = width * 0.014 * boxScale * titleScale;
+    let titleWidest = 0;
+    g.textFont(header);
+    g.textSize(titleSize);
+    for (const ln of titleLines) titleWidest = Math.max(titleWidest, g.textWidth(ln));
+    g.noStroke();
+    g.fill(0, 0, 0, 180);
+    g.rect(
+      boxX + boxW / 2 - titleWidest / 2 - titlePadX,
+      titleY - titlePadY,
+      titleWidest + titlePadX * 2,
+      titleLines.length * titleLineH + titlePadY * 2
+    );
+
+    // title text
+    g.fill(gold);
+    g.noStroke();
+    g.textFont(header);
+    g.textSize(titleSize);
+    g.textLeading(titleLineH);
+    g.textAlign(CENTER, TOP);
+    for (let i = 0; i < titleLines.length; i++) {
+      g.text(titleLines[i], boxX + boxW / 2, titleY + i * titleLineH);
+    }
+
+    // scrim behind the scrollable description viewport
+    const descPad = width * 0.012 * boxScale * typeScale;
+    g.noStroke();
+    g.fill(0, 0, 0, 170);
+    g.rect(descX - descPad, descTopY - descPad, descW + descPad * 2, descH + descPad * 2);
 
     // ── render pass ──────────────────────────────────────────
     g.push();
@@ -1841,108 +1916,59 @@ function draw() {
     g.textLeading(lineH);
     g.textAlign(LEFT, TOP); // description text is left-aligned
 
-    // primary (main) image
-    if (mainImg && mainImg.width > 0) {
-      const aspect = mainImg.width / mainImg.height;
-      const displayH = Math.min(descW / aspect, imageMaxH);
-      const displayW = displayH * aspect;
-      const imgX = descX + (descW - displayW) / 2;
-      g.image(mainImg, imgX, drawY, displayW, displayH);
-      drawY += displayH + paraGap;
-      contentY += displayH + paraGap;
-    }
-
     for (let para of paragraphs) {
       const parts = para.split(splitRe);
       for (let part of parts) {
-        if (!part) continue;
-        const m = part.match(markerRe);
-        if (m) {
-          const markerType = m[1]; // "image" or "videothumb"
-          const indices = m[2].split(',').map(s => parseInt(s.trim()));
-          const imgCount = indices.length;
-          if (imgCount === 0) continue;
-          const totalGap = imageGap * (imgCount - 1);
-          const colW = (descW - totalGap) / imgCount;
-          // First pass: collect loaded images and compute row height
-          const loaded = [];
-          let rowH = 0;
-          for (let idx of indices) {
-            const img = projectMoreImages[selectedProjectId]?.[idx];
-            if (img && img.width > 0) {
-              const aspect = img.width / img.height;
-              const displayH = Math.min(colW / aspect, imageMaxH);
-              loaded.push({ img, displayH, aspect });
-              rowH = Math.max(rowH, displayH);
-            }
-          }
-          // Second pass: render side-by-side, centered vertically
-          if (loaded.length > 0) {
-            for (let colIdx = 0; colIdx < loaded.length; colIdx++) {
-              const { img, displayH, aspect } = loaded[colIdx];
-              const displayW = displayH * aspect;
-              const imgX = descX + colIdx * (colW + imageGap) + (colW - displayW) / 2;
-              const imgY = drawY + (rowH - displayH) / 2;
-              g.image(img, imgX, imgY, displayW, displayH);
-              if (markerType === 'videothumb') {
-                const d = min(displayW, displayH) * 0.45;
-                drawPlayButton(g, imgX + displayW / 2, imgY + displayH / 2, d);
-              }
-              imageBounds.push({ x: imgX, y: imgY, w: displayW, h: displayH, type: markerType });
-            }
-            drawY += rowH + paraGap;
-            contentY += rowH + paraGap;
-          }
-        } else if (part.trim()) {
-          // text — split into sentences, each on its own line. Inline links
-          // ([label](url)) are drawn in gold + underlined, and their screen
-          // rects are recorded so DOM anchors (createA) can overlay them.
-          g.fill(0);
-          const sentences = part.split(sentenceRe);
-          for (let i = 0; i < sentences.length; i++) {
-            const sentence = sentences[i].trim();
-            if (!sentence) continue;
-            const lines = layoutLinkSegments(tokenizeInlineLinks(sentence), descW);
-            for (const line of lines) {
-              for (const seg of line) {
-                const x = descX + seg.x;
-                const styleBase = `position:absolute;left:${seg.x}px;top:${contentY}px;font-size:${descTextSize}px;line-height:${lineH}px;font-family:'Space Grotesk',sans-serif;white-space:pre;color:rgba(0,0,0,0);pointer-events:auto;`;
-                if (seg.url) {
-                  // gold + underline on the canvas
-                  g.fill(gold);
-                  g.text(seg.text, x, drawY);
-                  g.stroke(gold);
-                  g.strokeWeight(1);
-                  // NOTE: pass the text size explicitly. p5's textAscent()
-                  // falls back to the font's parent renderer (the main WEBGL
-                  // canvas) when given no argument, so g.textAscent() would
-                  // return an ascent based on the wrong text size.
-                  const ascent = descFont._textAscent(descTextSize);
-                  const baseline = drawY + ascent;
-                  g.line(x, baseline + 2, x + seg.w, baseline + 2);
-                  g.noStroke();
-                  g.fill(0);
-                  // only overlay a clickable anchor when the link's line is
-                  // fully inside the visible description area
-                  if (drawY >= descTopY && drawY + lineH <= descTopY + descH) {
-                    projectLinkRects.push({ x, y: drawY, w: seg.w, h: lineH, url: seg.url, label: seg.text });
-                  }
-                  // selectable/copyable link in DOM text layer
-                  textHTML += `<a href="${escHTML(seg.url)}" target="_blank" rel="noopener" style="${styleBase}text-decoration:none;">${escHTML(seg.text)}</a>`;
-                } else {
-                  g.text(seg.text, x, drawY);
-                  // selectable/copyable text in DOM text layer
-                  if (seg.text.trim()) {
-                    textHTML += `<span style="${styleBase}">${escHTML(seg.text)}</span>`;
-                  }
+        if (!part || !part.trim()) continue;
+        if (part.match(markerRe)) continue; // markers live in the collage now
+        // text — split into sentences, each on its own line. Inline links
+        // ([label](url)) are drawn in gold + underlined, and their screen
+        // rects are recorded so DOM anchors (createA) can overlay them.
+        g.fill(255); // white body text over the dark scrims
+        const sentences = part.split(sentenceRe);
+        for (let i = 0; i < sentences.length; i++) {
+          const sentence = sentences[i].trim();
+          if (!sentence) continue;
+          const lines = layoutLinkSegments(tokenizeInlineLinks(sentence), descW);
+          for (const line of lines) {
+            for (const seg of line) {
+              const x = descX + seg.x;
+              const styleBase = `position:absolute;left:${seg.x}px;top:${contentY}px;font-size:${descTextSize}px;line-height:${lineH}px;font-family:'Space Grotesk',sans-serif;white-space:pre;color:rgba(0,0,0,0);pointer-events:auto;`;
+              if (seg.url) {
+                // gold + underline on the canvas
+                g.fill(gold);
+                g.text(seg.text, x, drawY);
+                g.stroke(gold);
+                g.strokeWeight(1);
+                // NOTE: pass the text size explicitly. p5's textAscent()
+                // falls back to the font's parent renderer (the main WEBGL
+                // canvas) when given no argument, so g.textAscent() would
+                // return an ascent based on the wrong text size.
+                const ascent = descFont._textAscent(descTextSize);
+                const baseline = drawY + ascent;
+                g.line(x, baseline + 2, x + seg.w, baseline + 2);
+                g.noStroke();
+                g.fill(255);
+                // only overlay a clickable anchor when the link's line is
+                // fully inside the visible description area
+                if (drawY >= descTopY && drawY + lineH <= descTopY + descH) {
+                  projectLinkRects.push({ x, y: drawY, w: seg.w, h: lineH, url: seg.url, label: seg.text });
+                }
+                // selectable/copyable link in DOM text layer
+                textHTML += `<a href="${escHTML(seg.url)}" target="_blank" rel="noopener" style="${styleBase}text-decoration:none;">${escHTML(seg.text)}</a>`;
+              } else {
+                g.text(seg.text, x, drawY);
+                // selectable/copyable text in DOM text layer
+                if (seg.text.trim()) {
+                  textHTML += `<span style="${styleBase}">${escHTML(seg.text)}</span>`;
                 }
               }
-              drawY += lineH;
-              contentY += lineH;
             }
-            drawY += paraGap; // double break after every period
-            contentY += paraGap;
+            drawY += lineH;
+            contentY += lineH;
           }
+          drawY += paraGap; // double break after every period
+          contentY += paraGap;
         }
       }
     }
