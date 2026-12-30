@@ -1,3 +1,26 @@
+// ── Firefox 160 Linux/AMD channel-swap workaround ─────────────
+// Firefox 160 with GPU-accelerated 2D canvases uploads 2D-canvas pixels to
+// WebGL textures with red and blue swapped (Mozilla bug 2092687 / 2089043,
+// fixed in Firefox 160.0.1). p5 uploads its 2D graphics buffers (popup
+// overlays) and loaded-image canvases via texImage2D, so the entire scene's
+// colors swapped — teal backdrop became yellow-green, gold became blue, and
+// warm project thumbnails looked teal. This happened only once a canvas was
+// large enough to be accelerated, which is why only certain viewport sizes
+// were affected. Requesting `willReadFrequently` keeps p5's 2D canvases on
+// the CPU backing path, bypassing the broken accelerated upload path.
+(function patchFirefox160CanvasSwap() {
+  const match = navigator.userAgent.match(/Firefox\/(\d+)/);
+  if (!match || Number(match[1]) > 160) return;
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    if (type === '2d') {
+      const base = attrs && typeof attrs === 'object' ? attrs : {};
+      attrs = Object.assign({}, base, { willReadFrequently: true });
+    }
+    return origGetContext.call(this, type, attrs);
+  };
+})();
+
 let bioBlurb = "Jesse Mejía is an artist, programmer, and educator."
 let projects = []; // populated in preload from projectData.json
 let projectData;
@@ -37,6 +60,7 @@ let contactForm;
 let contacthovered = false;
 let contactSubmitted = false;       // true after successful form submission
 
+let shaderHovered = false;          // true when the mouse is over the bottom-center FX box
 let galleryMode = false;
 let exitHovered = false;
 let historyPushed = false;          // true while the current non-default state is recorded in history
@@ -54,6 +78,9 @@ let projectBackBtn = null;      // {x,y,w,h} of the gold "back" button in the pr
 let projectBox = null;          // {x,y,w,h} of the project box (kept in sync for outside-click close)
 let mainBox = { w: 0, h: 0 };   // main bio-blurb box dims, recomputed each frame in draw()
 let projectLinkLayer;           // DOM container for inline description link anchors
+let projectTextLayer;           // DOM overlay for selectable/copyable project description text
+let projectTextBox;             // scrollable/selectable text box positioned over the description area
+let projectTextHTML = '';       // last-rendered HTML for the text layer (avoid redundant DOM updates)
 let mouseHitbox = {             // virtual stationary particle for the cursor hitbox
   position: null,
   velocity: null,
@@ -62,6 +89,101 @@ let mouseHitbox = {             // virtual stationary particle for the cursor hi
 };
 let projectLinkEls = [];        // pooled <a> elements (one per link, recreated each frame)
 let projectLinkRects = [];      // screen rects of visible inline links (this frame)
+
+// ── Shader system ─────────────────────────────────────────────
+// Each entry's source lives as plain JS strings, so shaders are inspectable
+// (shown in the panel) and editable (recompiled from the panel textareas).
+const SHADERS = [
+  {
+    id: 'crt',
+    name: 'CRT',
+    description: 'CRT emulation filter (scanlines, grille, curvature, flicker)',
+    // p5 1.x filter vertex shader: maps the filter quad into clip space and
+    // forwards UVs to the fragment shader. Must match p5 1.10.0's filter() contract.
+    vert: `
+attribute vec3 aPosition;
+attribute vec2 aTexCoord;
+
+varying vec2 vTexCoord;
+
+void main() {
+  vTexCoord = aTexCoord;
+  vec4 positionVec4 = vec4(aPosition, 1.0);
+  // Map 0..1 quad to clip space (-1..1) for the full-screen filter pass
+  positionVec4.xy = positionVec4.xy * 2.0 - 1.0;
+  gl_Position = positionVec4;
+}
+`,
+    frag: `
+precision highp float;
+
+varying vec2 vTexCoord;
+
+uniform sampler2D tex0;      // the canvas, as a texture (set by filter(SHADER))
+uniform vec2 texelSize;      // size of one texel
+uniform vec2 canvasSize;     // pixel dimensions of the canvas
+uniform float filterParameter;
+uniform float uTime;         // seconds since load (animated flicker / roll)
+
+// subtle barrel curvature so the screen bulges like a real CRT tube
+vec2 barrel(vec2 uv) {
+  vec2 c = uv - 0.5;
+  float r2 = dot(c, c);
+  return uv + c * (0.14 * r2);
+}
+
+void main() {
+  vec2 uv = barrel(vTexCoord);
+
+  // clamp-curled UVs: areas outside the tube render black (the mask edge)
+  vec4 base = texture2D(tex0, uv);
+
+  // chromatic aberration: sample R/G/B with tiny offsets from the center,
+  // stronger toward the edges (typical of CRT optics)
+  float dist = length(uv - 0.5) * 2.0;
+  float ca = 0.0012 + 0.0016 * dist * dist;
+  float r = texture2D(tex0, uv + vec2(ca, 0.0)).r;
+  float g = texture2D(tex0, uv).g;
+  float b = texture2D(tex0, uv - vec2(ca, 0.0)).b;
+
+  // scanlines: alternating brightness per row (1px dark line every other row)
+  float scanline = sin(uv.y * canvasSize.y * 3.14159);
+  float scan = 0.82 + 0.18 * scanline;
+
+  // aperture grille: vertical RGB phosphor stripes
+  float grilleX = sin(uv.x * canvasSize.x * 3.14159 * 0.5);
+  float grille = 0.88 + 0.12 * grilleX;
+
+  // phosphor glow: lift overall brightness a touch
+  float glow = 1.04;
+
+  // vignette: darken the corners of the tube
+  float vig = 1.0 - 0.32 * pow(length(uv - 0.5) * 2.0, 2.5);
+
+  // slow roll / flicker so the image feels alive
+  float flicker = 0.985 + 0.015 * sin(uTime * 12.0) * sin(uTime * 37.0 + uv.y * 40.0);
+
+  vec3 color = vec3(r, g, b) * scan * grille * glow * vig * flicker;
+
+  // outside the curved mask: pure black
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    color = vec3(0.0);
+  }
+
+  gl_FragColor = vec4(color, base.a);
+}
+`,
+  },
+];
+let shaderCache = {};         // id -> compiled p5.Shader (or null if unloaded)
+let activeShaderId = null;    // id of the currently applied filter, null = none
+let shaderMode = false;       // true when the shader panel is open
+let selectedShaderId = null;  // shader currently shown in the panel editor
+let shaderPanel;              // DOM container for the shader list/editor
+let shaderListBox;            // the <ul>-ish list of shaders inside the panel
+let shaderVertBox;            // editable vertex-source <textarea>
+let shaderFragBox;            // editable fragment-source <textarea>
+let shaderStatusLine;         // compile status / error output line
 
 // description typography — change these ratios to resize the project body text
 const DESC_TEXT_RATIO = 0.014;   // text size as fraction of screen width
@@ -140,6 +262,7 @@ function setup() {
   createContactForm(); // p5.js DOM overlay for the contact form
   createLinks();       // p5.js DOM overlay for the links list
   createVimeoIframe(); // create iframe (hidden by default)
+  // createShadersPanel(); // FX feature (disabled for now)
 
   // DOM layer that holds the clickable <a> anchors for inline description
   // links. It sits above the canvas (so anchors receive clicks) but below the
@@ -157,6 +280,48 @@ function setup() {
   projectLinkLayer.style('height', '100vh');
   projectLinkLayer.style('pointer-events', 'none');
   projectLinkLayer.style('z-index', '5');
+
+  // DOM layer for selectable/copyable project description text. Text is drawn
+  // visibly on the canvas, so this layer renders transparent text positioned
+  // over it to enable selection and copy/paste without changing the look.
+  projectTextLayer = createDiv('');
+  projectTextLayer.style('position', 'fixed');
+  projectTextLayer.style('left', '0');
+  projectTextLayer.style('top', '0');
+  projectTextLayer.style('width', '100vw');
+  projectTextLayer.style('height', '100vh');
+  projectTextLayer.style('pointer-events', 'none');
+  projectTextLayer.style('z-index', '6');
+
+  projectTextBox = createDiv('');
+  projectTextBox.parent(projectTextLayer);
+  projectTextBox.addClass('project-text-box');
+  projectTextBox.style('position', 'absolute');
+  projectTextBox.style('overflow-y', 'auto');
+  projectTextBox.style('overflow-x', 'hidden');
+  projectTextBox.style('pointer-events', 'none');
+  projectTextBox.style('user-select', 'text');
+  projectTextBox.style('-webkit-user-select', 'text');
+  projectTextBox.style('color', 'rgba(0,0,0,0)');
+  projectTextBox.style('z-index', '6');
+  projectTextBox.style('display', 'none');
+  // Hide scrollbar but keep scrollability
+  projectTextBox.style('scrollbar-width', 'none'); // Firefox
+  projectTextBox.elt.style.msOverflowStyle = 'none'; // old Edge/IE
+  // Keep projectScrollY in sync with native scrolling
+  projectTextBox.elt.addEventListener('scroll', () => {
+    if (!projectMode) return;
+    projectScrollY = projectTextBox.elt.scrollTop;
+  });
+  // Prevent clicks on the text box from bubbling in a way that confuses things,
+  // but allow plain clicks (no selection) to trigger image/back/close logic.
+  projectTextBox.elt.addEventListener('click', (e) => {
+    if (!projectMode) return;
+    const sel = window.getSelection();
+    if (sel && sel.toString().length > 0) return; // user selected text
+    if (e.target && e.target.closest && e.target.closest('a')) return; // link click
+    handleProjectOverlayClick(e.clientX, e.clientY);
+  });
 
   // Listen for Vimeo's postMessage "play" event to dismiss the loading text.
   window.addEventListener('message', function (e) {
@@ -454,6 +619,301 @@ function createLinks() {
   });
 }
 
+// ── Shader panel (p5.js DOM, code-forward monospace style) ────
+// Full-screen backdrop + a dark editor-style box listing every registered
+// shader with a load/unload toggle and an editable VERT/FRAG source view.
+function createShadersPanel() {
+  // Full-screen backdrop (dark, editor-like)
+  shaderPanel = createDiv('');
+  shaderPanel.style('position', 'fixed');
+  shaderPanel.style('left', '0');
+  shaderPanel.style('top', '0');
+  shaderPanel.style('width', '100vw');
+  shaderPanel.style('height', '100vh');
+  shaderPanel.style('background', 'rgba(8,10,14,0.92)');
+  shaderPanel.style('display', 'flex');
+  shaderPanel.style('align-items', 'center');
+  shaderPanel.style('justify-content', 'center');
+  shaderPanel.style('z-index', '10000');
+  shaderPanel.style('pointer-events', 'auto');
+  shaderPanel.style('font-family', "'Consolas', 'Menlo', 'Courier New', monospace");
+
+  // Centered box styled like a code editor (near-black, mono, magenta accents)
+  const box = createDiv('');
+  box.parent(shaderPanel);
+  box.style('width', '86vw');
+  box.style('max-width', '1100px');
+  box.style('height', '80vh');
+  box.style('border', '3px solid rgb(255,0,255)');   // magenta
+  box.style('box-sizing', 'border-box');
+  box.style('background', 'rgb(12,14,18)');           // editor background
+  box.style('display', 'flex');
+  box.style('flex-direction', 'column');
+  box.style('padding', '2vw');
+  box.style('position', 'relative');
+  box.style('overflow', 'auto');
+  box.style('color', '#E8E8EE');
+
+  // Title bar (mono, gold)
+  const title = createDiv('▚ SHADERS');
+  title.parent(box);
+  title.style('color', 'rgb(255,200,87)');            // gold
+  title.style('font-family', "'Consolas', 'Menlo', 'Courier New', monospace");
+  title.style('font-size', '28px');
+  title.style('line-height', '1.2');
+  title.style('margin-bottom', '0.4em');
+  title.style('flex-shrink', '0');
+  title.style('user-select', 'none');
+
+  // Close "X" button (top-right corner of the box)
+  const closeBtn = createDiv('✕');
+  closeBtn.parent(box);
+  closeBtn.style('position', 'absolute');
+  closeBtn.style('top', '1vw');
+  closeBtn.style('right', '1.5vw');
+  closeBtn.style('font-size', '22px');
+  closeBtn.style('cursor', 'pointer');
+  closeBtn.style('color', '#E8E8EE');
+  closeBtn.style('font-family', 'sans-serif');
+  closeBtn.style('line-height', '1');
+  closeBtn.style('user-select', 'none');
+  closeBtn.elt.addEventListener('click', (e) => { e.stopPropagation(); shaderMode = false; });
+
+  // shader list area (each entry: name, description, load/unload button)
+  shaderListBox = createDiv('');
+  shaderListBox.parent(box);
+  shaderListBox.style('flex-shrink', '0');
+  shaderListBox.style('margin-bottom', '1em');
+
+  for (const def of SHADERS) {
+    const row = createDiv('');
+    row.parent(shaderListBox);
+    row.style('display', 'flex');
+    row.style('align-items', 'center');
+    row.style('gap', '1em');
+    row.style('margin-bottom', '0.5em');
+    row.style('padding', '0.5em');
+    row.style('border', '1px solid rgba(255,0,255,0.4)');
+    row.style('background', 'rgba(0,0,0,0.35)');
+    row.style('cursor', 'pointer');
+    row.style('user-select', 'none');
+
+    const info = createDiv('');
+    info.parent(row);
+    info.style('flex', '1');
+
+    const name = createDiv(def.name + ' — ' + def.description);
+    name.parent(info);
+    name.style('color', '#7CF5FF');                   // turquoise
+    name.style('font-size', '15px');
+
+    const status = createDiv('');
+    status.parent(info);
+    status.style('color', '#8B8B9E');
+    status.style('font-size', '12px');
+
+    const toggleBtn = createDiv('LOAD');
+    toggleBtn.parent(row);
+    toggleBtn.style('border', '2px solid #7CF5FF');
+    toggleBtn.style('color', '#0A0E12');
+    toggleBtn.style('background', '#7CF5FF');
+    toggleBtn.style('padding', '0.4em 1.2em');
+    toggleBtn.style('font-family', "'Consolas', 'Menlo', 'Courier New', monospace");
+    toggleBtn.style('cursor', 'pointer');
+    toggleBtn.style('flex-shrink', '0');
+
+    // row click → show this shader's source in the editors below
+    row.elt.addEventListener('click', () => {
+      selectShaderForEdit(def.id);
+    });
+
+    // the load/unload toggle (stop propagation so it doesn't also select)
+    toggleBtn.elt.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (activeShaderId === def.id) {
+        unloadShader(def.id);
+      } else {
+        loadShader(def.id);
+      }
+      refreshShaderPanel();
+    });
+
+    def._row = row;
+    def._status = status;
+    def._toggleBtn = toggleBtn;
+  }
+
+  // editor labels
+  const labels = createDiv('');
+  labels.parent(box);
+  labels.style('display', 'flex');
+  labels.style('gap', '1em');
+  labels.style('flex-shrink', '0');
+
+  const vertLabel = createDiv('VERT');
+  vertLabel.parent(labels);
+  vertLabel.style('flex', '1');
+  vertLabel.style('color', '#FF5C8A');
+  vertLabel.style('font-size', '12px');
+
+  const fragLabel = createDiv('FRAG');
+  fragLabel.parent(labels);
+  fragLabel.style('flex', '1');
+  fragLabel.style('color', '#FF5C8A');
+  fragLabel.style('font-size', '12px');
+
+  // editor textareas (editable shader source)
+  const editors = createDiv('');
+  editors.parent(box);
+  editors.style('display', 'flex');
+  editors.style('gap', '1em');
+  editors.style('flex', '1');
+  editors.style('min-height', '0');
+
+  function styleEditor(ta) {
+    ta.style('flex', '1');
+    ta.style('width', '100%');
+    ta.style('min-width', '0');
+    ta.style('background', '#0A0C10');
+    ta.style('color', '#D6E6E8');
+    ta.style('border', '1px solid rgba(255,200,87,0.3)');
+    ta.style('padding', '0.6em');
+    ta.style('font-family', "'Consolas', 'Menlo', 'Courier New', monospace");
+    ta.style('font-size', '13px');
+    ta.style('line-height', '1.4');
+    ta.style('white-space', 'pre');
+    ta.style('resize', 'none');
+    ta.style('overflow', 'auto');
+    ta.attribute('spellcheck', 'false');
+  }
+
+  shaderVertBox = createElement('textarea');
+  shaderVertBox.parent(editors);
+  styleEditor(shaderVertBox);
+
+  shaderFragBox = createElement('textarea');
+  shaderFragBox.parent(editors);
+  styleEditor(shaderFragBox);
+
+  // status line (compile results / errors)
+  shaderStatusLine = createDiv('');
+  shaderStatusLine.parent(box);
+  shaderStatusLine.style('flex-shrink', '0');
+  shaderStatusLine.style('margin-top', '0.6em');
+  shaderStatusLine.style('font-size', '12px');
+  shaderStatusLine.style('white-space', 'pre-wrap');
+  shaderStatusLine.style('color', '#8B8B9E');
+
+  // button row: Compile & Apply, Reset, plus a hint
+  const btnRow = createDiv('');
+  btnRow.parent(box);
+  btnRow.style('display', 'flex');
+  btnRow.style('gap', '1em');
+  btnRow.style('flex-shrink', '0');
+  btnRow.style('margin-top', '0.6em');
+
+  function styleBtn(el) {
+    el.style('border', '2px solid rgb(255,200,87)');
+    el.style('color', '#0A0E12');
+    el.style('background', 'rgb(255,200,87)');
+    el.style('padding', '0.5em 1.5em');
+    el.style('font-family', "'Consolas', 'Menlo', 'Courier New', monospace");
+    el.style('cursor', 'pointer');
+  }
+
+  const applyBtn = createDiv('COMPILE & APPLY');
+  applyBtn.parent(btnRow);
+  styleBtn(applyBtn);
+  applyBtn.elt.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const def = SHADERS.find(s => s.id === selectedShaderId) || SHADERS[0];
+    if (!def) return;
+    // pull the edited source from the textareas back into the registry
+    def.vert = shaderVertBox.elt.value;
+    def.frag = shaderFragBox.elt.value;
+    loadShader(def.id); // recompile + (re)activate; errors land in status line
+    refreshShaderPanel();
+  });
+
+  const resetBtn = createDiv('RESET SOURCE');
+  resetBtn.parent(btnRow);
+  styleBtn(resetBtn);
+  resetBtn.style('background', 'transparent');
+  resetBtn.style('color', 'rgb(255,200,87)');
+  resetBtn.elt.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const def = SHADERS.find(s => s.id === selectedShaderId) || SHADERS[0];
+    if (!def || !def._defaultVert) return;
+    def.vert = def._defaultVert;
+    def.frag = def._defaultFrag;
+    shaderVertBox.elt.value = def.vert;
+    shaderFragBox.elt.value = def.frag;
+    if (shaderStatusLine) {
+      shaderStatusLine.html('○ source restored to default.');
+      shaderStatusLine.style('color', '#8B8B9E');
+    }
+  });
+
+  const hint = createDiv('click a shader row to inspect/edit · one filter active at a time');
+  hint.parent(btnRow);
+  hint.style('margin-left', 'auto');
+  hint.style('align-self', 'center');
+  hint.style('color', '#5A5A6E');
+  hint.style('font-size', '11px');
+
+  // store default source on each def so "RESET SOURCE" can restore them
+  for (const def of SHADERS) {
+    def._defaultVert = def.vert;
+    def._defaultFrag = def.frag;
+  }
+
+  // Select the first shader by default so the editor/buttons have a target.
+  if (SHADERS.length > 0) {
+    selectShaderForEdit(SHADERS[0].id);
+  }
+
+  shaderPanel.hide();
+
+  // Close only when clicking the backdrop itself (not the box / controls).
+  shaderPanel.elt.addEventListener('click', function (e) {
+    if (e.target === shaderPanel.elt) {
+      shaderMode = false;
+    }
+  });
+  // Prevent clicks inside the box from bubbling up to the backdrop
+  box.elt.addEventListener('click', function (e) {
+    e.stopPropagation();
+  });
+  refreshShaderPanel(); // all shaders start "○ off" until the user loads one
+}
+
+// Show a registered shader's current source in the panel editors.
+function selectShaderForEdit(id) {
+  selectedShaderId = id;
+  const def = SHADERS.find(s => s.id === id);
+  if (!def) return;
+  shaderVertBox.elt.value = def.vert;
+  shaderFragBox.elt.value = def.frag;
+  if (shaderStatusLine) {
+    shaderStatusLine.html('editing ' + def.name + ' — COMPILE & APPLY to reload.');
+    shaderStatusLine.style('color', '#8B8B9E');
+  }
+  refreshShaderPanel();
+}
+
+// Update the per-shader status text + toggle button label to match state.
+function refreshShaderPanel() {
+  for (const def of SHADERS) {
+    const loaded = activeShaderId === def.id;
+    if (def._status) {
+      def._status.html(loaded ? '● LOADED' : '○ off');
+    }
+    if (def._toggleBtn) {
+      def._toggleBtn.html(loaded ? 'UNLOAD' : 'LOAD');
+    }
+  }
+}
+
 // Size the link text so the longest link fills the box's available content
 // width (minus horizontal padding), and cap it so the whole list still fits
 // vertically. Uses the p5 canvas's header font for measurement so it tracks
@@ -545,11 +1005,78 @@ function drawOverlayPlane(g) {
   push();
   ortho(-width / 2, width / 2, -height / 2, height / 2, 0, width + height + 800);
   translate(0, 0, 250); // keep z=250 for depth layering above the cubes
-  texture(g);
   noStroke();
+  fill(255); // prevent texture tinting from leaked WEBGL fill state
+  texture(g);
   plane(width, height);
+  // unbind texture so it doesn't leak into subsequent WEBGL shapes
+  if (_renderer && _renderer._tex !== undefined) _renderer._tex = null;
   pop();
   perspective(); // restore the default perspective camera for the 3D scene
+}
+
+function handleProjectOverlayClick(x, y) {
+  if (!projectMode || selectedProjectId < 0) return;
+  // Check image/video thumbnail bounds (same as mouseClicked)
+  const proj = projects[selectedProjectId];
+  for (let b of imageBounds) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+      if (b.type === 'videothumb' && proj && proj.video) {
+        projectMode = false;
+        hideProjectTextLayer();
+        showProjectVideo(proj.video);
+        return;
+      }
+      // regular image click — nothing yet
+      return;
+    }
+  }
+  // plain click inside description: do nothing (matches existing behavior)
+}
+
+function hideProjectTextLayer() {
+  if (!projectTextBox) return;
+  projectTextBox.style('display', 'none');
+  projectTextBox.style('pointer-events', 'none');
+  projectTextBox.elt.scrollTop = 0;
+  projectTextHTML = '';
+  projectTextBox.elt.innerHTML = '';
+}
+
+function syncProjectTextLayer({ x, y, w, h, totalH, scrollY, html }) {
+  if (!projectTextBox) return;
+
+  // Position the selectable box over the description area.
+  projectTextBox.style('display', 'block');
+  projectTextBox.style('left', x + 'px');
+  projectTextBox.style('top', y + 'px');
+  projectTextBox.style('width', w + 'px');
+  projectTextBox.style('height', h + 'px');
+  projectTextBox.style('pointer-events', 'auto');
+
+  // Don't rebuild DOM while the user is actively selecting text inside it.
+  const sel = window.getSelection();
+  const hasSelection = sel && sel.toString().length > 0 &&
+    projectTextBox.elt.contains(sel.anchorNode);
+
+  const key = html;
+  if (!hasSelection && key !== projectTextHTML) {
+    projectTextBox.elt.innerHTML = `<div style="position:relative;width:${w}px;height:${Math.max(totalH, h)}px;">${html}</div>`;
+    projectTextHTML = key;
+  } else if (!hasSelection) {
+    // keep height in sync (e.g. after resize) without destroying selection
+    const inner = projectTextBox.elt.firstElementChild;
+    if (inner) {
+      inner.style.width = w + 'px';
+      inner.style.height = Math.max(totalH, h) + 'px';
+    }
+  }
+
+  // Sync scroll position (avoid feedback loops)
+  const desired = Math.max(0, Math.min(scrollY, Math.max(0, totalH - h)));
+  if (Math.abs(projectTextBox.elt.scrollTop - desired) > 1) {
+    projectTextBox.elt.scrollTop = desired;
+  }
 }
 
 // Position pooled <a> anchors over the inline description links drawn on the
@@ -632,6 +1159,65 @@ function getMainBox() {
   return { w, h };
 }
 
+// ── Shader helpers ────────────────────────────────────────────
+// Compile a shader from source strings with error capture. p5's friendly-error
+// reporting is a no-op in the minified build, so we read the GL info logs
+// directly after forcing the compile. Returns { shader, error }.
+function compileShaderSources(vertSrc, fragSrc) {
+  let shader = null;
+  let error = null;
+  try {
+    shader = createShader(vertSrc, fragSrc);
+    shader.init(); // force compile now so we can read the info logs
+  } catch (e) {
+    error = String(e && e.message || e);
+  }
+  if (shader) {
+    // init() returns null on compile failure; p5 also logs via _friendlyError
+    // (a no-op here), so sniff the actual GL info log for the message.
+    const renderer = shader._renderer;
+    const gl = renderer && renderer.GL;
+    const vertLog = gl && shader._vertShader !== -1 ? gl.getShaderInfoLog(shader._vertShader) : null;
+    const fragLog = gl && shader._fragShader !== -1 ? gl.getShaderInfoLog(shader._fragShader) : null;
+    const merged = [vertLog, fragLog].filter(Boolean).join('\n').trim();
+    if (merged) error = error ? error + '\n' + merged : merged;
+    if (error) shader = null; // treat as failed so it isn't applied
+  }
+  return { shader, error };
+}
+
+// Compile (and cache) the current source for a registered shader.
+function loadShader(id) {
+  const def = SHADERS.find(s => s.id === id);
+  if (!def) return;
+  const { shader, error } = compileShaderSources(def.vert, def.frag);
+  if (shader) {
+    shaderCache[id] = shader;
+    activeShaderId = id; // one active filter at a time
+    if (shaderStatusLine) {
+      shaderStatusLine.html('✓ ' + def.name + ' compiled and loaded.');
+      shaderStatusLine.style('color', '#7CFF9B');
+    }
+  } else if (shaderStatusLine) {
+    shaderStatusLine.html('✗ ' + def.name + ' compile failed:\n' + error);
+    shaderStatusLine.style('color', '#FF6B6B');
+  }
+}
+
+// Unload the active shader (or a specific id), removing the filter pass.
+function unloadShader(id) {
+  if (id === undefined) id = activeShaderId;
+  if (shaderCache[id]) {
+    delete shaderCache[id]; // let p5's shader be garbage collected
+  }
+  if (activeShaderId === id) activeShaderId = null;
+  const def = SHADERS.find(s => s.id === id);
+  if (shaderStatusLine && def) {
+    shaderStatusLine.html('○ ' + def.name + ' unloaded.');
+    shaderStatusLine.style('color', '#B8B8C8');
+  }
+}
+
 function draw() {
   background(0);
   mainBox = getMainBox(); // recompute before the particle bounce pass uses it
@@ -672,6 +1258,8 @@ function draw() {
     e.update();
     e.show();
   });
+  // clear any texture bound by cube rendering so UI rects aren't textured
+  if (_renderer && _renderer._tex !== undefined) _renderer._tex = null;
   
   //checkForMouseHoverOvercube();
 
@@ -861,6 +1449,41 @@ function draw() {
   text("email", 0, 0, contactW);
   pop();
 
+  // FX feature disabled for now (return to later)
+  // //shader box (bottom-center) — opens the loadable/editable shader panel
+  // const fxW = width * 0.1;
+  // const fxH = height * 0.1;
+  // const fxX = width / 2;
+  // const fxY = height - height * 0.08;
+  // const fleft = fxX - fxW * 0.5;
+  // const fright = fxX + fxW * 0.5;
+  // const ftop = fxY - fxH * 0.5;
+  // const fbottom = fxY + fxH * 0.5;
+  // shaderHovered = mouseX >= fleft && mouseX <= fright && mouseY >= ftop && mouseY <= fbottom;
+  // push();
+  // translate(-width/2 + fxX, -height/2 + fxY, 20);
+  // strokeWeight(4);
+  // stroke(turquoise);
+  // rectMode(CENTER);
+  // if (shaderHovered) {
+  //   fill(gold);
+  // } else {
+  //   fill(turquoise);
+  // }
+  // rect(0, 0, fxW, fxH);
+  //
+  // fill(0);
+  // noStroke();
+  // textAlign(CENTER, CENTER);
+  // textSize(width * 0.045);
+  // textLeading(width * 0.045);
+  // textWrap(WORD);
+  // // label uses the global header font (like WORK/BIO/LINKS) — a generic
+  // // family string like 'monospace' can't be resolved in WEBGL text mode
+  // text('fx', 0, 0, fxW);
+  // pop();
+  shaderHovered = false;
+
   // exit button (appears centered when gallery/bio/links/contact mode is active,
   // but never over an open project — the project window has its own gold back button)
   if ((galleryMode || bioMode || linksMode || contactMode) && !projectMode) {
@@ -940,7 +1563,11 @@ function draw() {
     g.clear();
 
     // dimmed backdrop covering entire screen
+    // draw an opaque dark base first so semi-transparent teal doesn't pick up
+    // colors from UI/buttons behind the overlay (which made it look greenish/yellow)
     g.noStroke();
+    g.fill(0);
+    g.rect(0, 0, width, height);
     g.fill(tTurquoise);
     g.rect(0, 0, width, height);
 
@@ -1205,6 +1832,9 @@ function draw() {
     g.drawingContext.clip();
 
     let drawY = descTopY - projectScrollY;
+    let contentY = 0; // unscrolled content offset (for selectable DOM text layer)
+    let textHTML = '';
+    const escHTML = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     g.textFont(descFont);
     const descTextSize = width * DESC_TEXT_RATIO * boxScale * typeScale;
     g.textSize(descTextSize);
@@ -1219,6 +1849,7 @@ function draw() {
       const imgX = descX + (descW - displayW) / 2;
       g.image(mainImg, imgX, drawY, displayW, displayH);
       drawY += displayH + paraGap;
+      contentY += displayH + paraGap;
     }
 
     for (let para of paragraphs) {
@@ -1260,6 +1891,7 @@ function draw() {
               imageBounds.push({ x: imgX, y: imgY, w: displayW, h: displayH, type: markerType });
             }
             drawY += rowH + paraGap;
+            contentY += rowH + paraGap;
           }
         } else if (part.trim()) {
           // text — split into sentences, each on its own line. Inline links
@@ -1274,6 +1906,7 @@ function draw() {
             for (const line of lines) {
               for (const seg of line) {
                 const x = descX + seg.x;
+                const styleBase = `position:absolute;left:${seg.x}px;top:${contentY}px;font-size:${descTextSize}px;line-height:${lineH}px;font-family:'Space Grotesk',sans-serif;white-space:pre;color:rgba(0,0,0,0);pointer-events:auto;`;
                 if (seg.url) {
                   // gold + underline on the canvas
                   g.fill(gold);
@@ -1294,13 +1927,21 @@ function draw() {
                   if (drawY >= descTopY && drawY + lineH <= descTopY + descH) {
                     projectLinkRects.push({ x, y: drawY, w: seg.w, h: lineH, url: seg.url, label: seg.text });
                   }
+                  // selectable/copyable link in DOM text layer
+                  textHTML += `<a href="${escHTML(seg.url)}" target="_blank" rel="noopener" style="${styleBase}text-decoration:none;">${escHTML(seg.text)}</a>`;
                 } else {
                   g.text(seg.text, x, drawY);
+                  // selectable/copyable text in DOM text layer
+                  if (seg.text.trim()) {
+                    textHTML += `<span style="${styleBase}">${escHTML(seg.text)}</span>`;
+                  }
                 }
               }
               drawY += lineH;
+              contentY += lineH;
             }
             drawY += paraGap; // double break after every period
+            contentY += paraGap;
           }
         }
       }
@@ -1336,10 +1977,19 @@ function draw() {
     // render the overlay as a textured plane in WEBGL, centered on screen
     drawOverlayPlane(g);
 
+    // sync selectable/copyable DOM text layer over the description area
+    syncProjectTextLayer({
+      x: descX, y: descTopY, w: descW, h: descH,
+      totalH: totalTextH,
+      scrollY: projectScrollY,
+      html: textHTML,
+    });
+
     // position DOM <a> anchors over this frame's visible inline links
     syncProjectLinks(projectLinkRects);
   } else {
     syncProjectLinks([]); // hide any leftover inline-link anchors
+    hideProjectTextLayer();
   }
 
   // ── bio box (same layout as project box) ────────────────────
@@ -1360,7 +2010,10 @@ function draw() {
     g.clear();
 
     // dimmed backdrop
+    // opaque dark base first so translucent teal stays consistent (no bleed-through)
     g.noStroke();
+    g.fill(0);
+    g.rect(0, 0, width, height);
     g.fill(tTurquoise);
     g.rect(0, 0, width, height);
 
@@ -1500,6 +2153,30 @@ function draw() {
     drawOverlayPlane(g);
   }
 
+  // FX feature disabled for now (return to later)
+  // // ── active shader: post-process the whole canvas as the final pass ──
+  // // filter(SHADER) applies to everything already drawn this frame (particles,
+  // // boxes, overlay planes) — the most p5-native way to filter "the whole page".
+  // // IMPORTANT: p5's filter() only forwards a custom shader when it's the FIRST
+  // // argument — `filter(shader)`. The `filter(SHADER, shader)` form drops the
+  // // shader and falls into the built-in filter path instead.
+  // if (activeShaderId && shaderCache[activeShaderId]) {
+  //   const s = shaderCache[activeShaderId];
+  //   try {
+  //     s.setUniform('uTime', millis() / 1000.0);
+  //   } catch (_) { /* uTime may not exist in user-edited shaders — ignore */ }
+  //   filter(s);
+  // }
+  //
+  // // keep the DOM shader panel's visibility in sync with shaderMode
+  // if (shaderMode) {
+  //   if (!shaderPanel || shaderPanel.elt.style.display === 'none') {
+  //     if (shaderPanel) shaderPanel.style('display', 'flex');
+  //   }
+  // } else if (shaderPanel) {
+  //   shaderPanel.hide();
+  // }
+
 }
 
 
@@ -1509,7 +2186,7 @@ function draw() {
 // the page to the default state; from the default state back truly leaves.
 
 function isDefaultState() {
-  return !galleryMode && !projectMode && !bioMode && !linksMode && !contactMode && !videoMode;
+  return !galleryMode && !projectMode && !bioMode && !linksMode && !contactMode && !videoMode; // && !shaderMode; // FX disabled
 }
 
 function resetToDefaultState() {
@@ -1518,6 +2195,7 @@ function resetToDefaultState() {
   bioMode = false;
   linksMode = false;
   contactMode = false;
+  // shaderMode = false; // FX disabled
   selectedProjectId = -1;
   projectScrollY = 0;
   bioScrollY = 0;
@@ -1602,6 +2280,15 @@ function mouseClicked() {
     return;
   }
 
+  // FX feature disabled for now (return to later)
+  // // bottom-center FX box opens the shader panel (any mode except overlays)
+  // if (shaderHovered && !bioMode && !linksMode && !contactMode && !projectMode) {
+  //   shaderMode = true;
+  //   shaderPanel.style('display', 'flex'); // show panel (createShadersPanel starts hidden)
+  //   refreshShaderPanel();
+  //   return;
+  // }
+
   // click on an image inside a project box
   // [videothumb:N] launches the project video; [image:N] is reserved for future expand
   // (check BEFORE the "close box when clicking outside" else-if)
@@ -1659,7 +2346,14 @@ function mouseClicked() {
 
 function mouseWheel(event) {
   if (projectMode) {
+    // If the wheel happened over the selectable text box, let native scrolling handle it.
+    const t = event && (event.target || event.srcElement);
+    if (t && projectTextBox && (t === projectTextBox.elt || projectTextBox.elt.contains(t))) {
+      return false; // prevent page scroll, but don't double-add delta
+    }
     projectScrollY += event.delta;
+    // keep DOM text box in sync when scrolling via canvas
+    if (projectTextBox) projectTextBox.elt.scrollTop = projectScrollY;
     return false; // prevent page scroll
   }
   if (bioMode) {
@@ -1672,7 +2366,13 @@ function mouseWheel(event) {
 // Dragging up moves content up (scrolls forward), matching natural touch scroll.
 function touchMoved() {
   if (projectMode) {
+    // Native scroll handles touches on the selectable text box.
+    const t = (window.event && (window.event.target || window.event.srcElement));
+    if (t && projectTextBox && (t === projectTextBox.elt || projectTextBox.elt.contains(t))) {
+      return false;
+    }
     projectScrollY += (pmouseY - mouseY);
+    if (projectTextBox) projectTextBox.elt.scrollTop = projectScrollY;
     return false; // prevent the page from scrolling
   }
   if (bioMode) {
@@ -1739,9 +2439,14 @@ class Particle{
   }
   show(){
     let c = lerpColor(this.turquoise, this.magenta, this.age / 5000);
-    fill(c);
-    if(this.showImage){
-      texture(projectImages[this.projectId]);
+    const img = projectImages[this.projectId];
+    if(this.showImage && img && img.width > 0){
+      fill(255); // avoid tinting the project thumbnail texture
+      texture(img);
+    } else {
+      // ensure no stale texture leaks onto untextured cubes
+      if (_renderer && _renderer._tex !== undefined) _renderer._tex = null;
+      fill(c);
     }
     noStroke();
     push();
@@ -1870,7 +2575,7 @@ function  resolveCollision(a, b) {
 function handleMouseHitbox() {
   // skip when the cursor is off-canvas or the scene isn't in floating mode
   if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) return;
-  if (galleryMode || projectMode || bioMode || linksMode || contactMode || videoMode) return;
+  if (galleryMode || projectMode || bioMode || linksMode || contactMode || videoMode || shaderMode) return;
 
   // (re)anchor the virtual particle to the cursor each frame
   if (!mouseHitbox.position) {
@@ -1977,9 +2682,9 @@ function enforceMainRect(p) {
 function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
   // resize 2D overlays so text/image hit-testing stays aligned with the canvas
-  projectOverlay = createGraphics(width, height);
+  projectOverlay.resizeCanvas(width, height);
   projectOverlay.textFont(header);
-  bioOverlay = createGraphics(width, height);
+  bioOverlay.resizeCanvas(width, height);
   bioOverlay.textFont(header);
   sizeLinksToFill(); // re-size the links to fill the new box width
   // update iframe sizing if visible

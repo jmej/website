@@ -20,3 +20,8 @@ canvas {
   font-weight: normal;
   font-style: normal;
 }
+
+/* Hide scrollbar for the project text selection overlay (keeps native scroll) */
+.project-text-box::-webkit-scrollbar {
+  display: none;
+}
