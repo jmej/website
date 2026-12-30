@@ -68,6 +68,8 @@ let hoveredProjectId = -1; // project index of the currently hovered cube
 let projectMode = false;
 let selectedProjectId = -1;
 let projectScrollY = 0;
+let projectScrollMax = 0;       // max scroll for the open project description
+let projectScrollPage = 300;    // amount scrolled per indicator click
 let projectOverlay;
 let descFont;
 
@@ -76,6 +78,10 @@ let videoLoaded = false;        // true once the Vimeo video has started playing
 let imageBounds = [];           // populated during project box render for click detection
 let projectBackBtn = null;      // {x,y,w,h} of the gold "back" button in the project box
 let projectBox = null;          // {x,y,w,h} of the project box (kept in sync for outside-click close)
+let bioBackBtn = null;          // {x,y,w,h} of the gold "back" button in the bio box
+let bioScrollBounds = [];       // clickable scroll-arrow bounds for the bio box
+let bioScrollMax = 0;
+let bioScrollPage = 300;
 let mainBox = { w: 0, h: 0 };   // main bio-blurb box dims, recomputed each frame in draw()
 let projectLinkLayer;           // DOM container for inline description link anchors
 let projectTextLayer;           // DOM overlay for selectable/copyable project description text
@@ -224,7 +230,7 @@ function preload() {
   // cache-buster: projectData.json is frequently edited, and unlike sketch.js
   // it has no ?v= query on the script tag — this keeps the browser from
   // serving a stale copy that predates the most recent JSON changes
-  loadJSON('assets/projectData.json?v=18', data => {
+  loadJSON('assets/projectData.json?v=24', data => {
     projects = Object.values(data).map(Project.fromJSON);
     console.log(data);
     for (let i = 0; i < projects.length; i++) {
@@ -317,9 +323,20 @@ function setup() {
   // but allow plain clicks (no selection) to trigger image/back/close logic.
   projectTextBox.elt.addEventListener('click', (e) => {
     if (!projectMode) return;
+    if (e.target && e.target.closest && e.target.closest('a')) return; // link click
+    // Scroll arrow clicks should work even if text is currently selected.
+    const proj = projects[selectedProjectId];
+    for (let b of imageBounds) {
+      if ((b.type === 'scroll-up' || b.type === 'scroll-down') &&
+          e.clientX >= b.x && e.clientX <= b.x + b.w &&
+          e.clientY >= b.y && e.clientY <= b.y + b.h) {
+        handleProjectHitBound(b, proj);
+        e.preventDefault();
+        return;
+      }
+    }
     const sel = window.getSelection();
     if (sel && sel.toString().length > 0) return; // user selected text
-    if (e.target && e.target.closest && e.target.closest('a')) return; // link click
     handleProjectOverlayClick(e.clientX, e.clientY);
   });
 
@@ -1051,19 +1068,76 @@ function buildCollageTiles(images, x, y, w, h) {
   }));
 }
 
+function scrollProjectBy(dy) {
+  projectScrollY = constrain(projectScrollY + dy, 0, projectScrollMax);
+  if (projectTextBox) projectTextBox.elt.scrollTop = projectScrollY;
+}
+
+function scrollBioBy(dy) {
+  bioScrollY = constrain(bioScrollY + dy, 0, bioScrollMax);
+}
+
+function getExitBackRect() {
+  const w = width * 0.15;
+  const h = height * 0.12;
+  const cx = galleryMode ? width * 0.10 : width / 2;
+  const cy = galleryMode ? height * 0.5 : height * 0.1;
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
+
+function projectHitsExitBack(project) {
+  if (!project) return false;
+  const name = String(project.name || '').trim().toLowerCase().replace(/[’‘]/g, "'");
+  return name === 'the beacon at nike' || name === "it's lit";
+}
+
+// Wrap a string to lines using the main canvas's current font/size.
+function wrapCanvasLines(str, maxW) {
+  const out = [];
+  if (!str) return out;
+  for (const raw of String(str).split('\n')) {
+    const words = raw.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    let line = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const test = line + ' ' + words[i];
+      if (textWidth(test) > maxW && line) {
+        out.push(line);
+        line = words[i];
+      } else {
+        line = test;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function handleProjectHitBound(b, proj) {
+  if (!b) return;
+  if (b.type === 'videothumb' && proj && proj.video) {
+    // keep projectMode true so dismissing the video returns to this modal
+    showProjectVideo(proj.video);
+    return;
+  }
+  if (b.type === 'external-link' && proj && proj.video) {
+    window.open(proj.video, '_blank', 'noopener');
+    return;
+  }
+  if (b.type === 'scroll-up') {
+    scrollProjectBy(-projectScrollPage);
+  } else if (b.type === 'scroll-down') {
+    scrollProjectBy(projectScrollPage);
+  }
+}
+
 function handleProjectOverlayClick(x, y) {
   if (!projectMode || selectedProjectId < 0) return;
-  // Check image/video thumbnail bounds (same as mouseClicked)
+  // Check image/video/scroll bounds (same as mouseClicked)
   const proj = projects[selectedProjectId];
   for (let b of imageBounds) {
     if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
-      if (b.type === 'videothumb' && proj && proj.video) {
-        projectMode = false;
-        hideProjectTextLayer();
-        showProjectVideo(proj.video);
-        return;
-      }
-      // regular image click — nothing yet
+      handleProjectHitBound(b, proj);
       return;
     }
   }
@@ -1324,16 +1398,20 @@ function draw() {
   pop();  
 
 
+  // Corner nav buttons are inactive while the project gallery/thumbnails or
+  // any full-size overlay/modal is open.
+  const navDisabled = galleryMode || projectMode || bioMode || linksMode || contactMode;
+
   //work box
   const workCenterX = width * 0.10;
   const workCenterY = height * 0.10;
-  const workW = width * 0.15;
-  const workH = height * 0.15;
+  const workW = width * 0.1125;
+  const workH = height * 0.1125;
   const wleft = workCenterX - workW * 0.5;
   const wright = workCenterX + workW * 0.5;
   const wtop = workCenterY - workH * 0.5;
   const wbottom = workCenterY + workH * 0.5;
-  wHovered = mouseX >= wleft && mouseX <= wright && mouseY >= wtop && mouseY <= wbottom;
+  wHovered = !navDisabled && mouseX >= wleft && mouseX <= wright && mouseY >= wtop && mouseY <= wbottom;
   push();
   // translate from center for webgl
   translate(-width/2 + workCenterX, -height/2 + workCenterY, 20);
@@ -1349,9 +1427,16 @@ function draw() {
 
     // hover enlargement on cubes in gallery mode (disabled while project is open)
     if (!projectMode) {
+      const backRect = getExitBackRect();
+      const overBack = galleryMode &&
+        mouseX >= backRect.x && mouseX <= backRect.x + backRect.w &&
+        mouseY >= backRect.y && mouseY <= backRect.y + backRect.h;
       let hoveredP = null;
       let hoveredDist = Infinity;
       for (let p of particles) {
+        // Exclude the part of Beacon / It's lit hidden under the back button
+        // from their hitboxes so the back button wins in that overlap area.
+        if (overBack && projectHitsExitBack(projects[p.projectId])) continue;
         const d = dist(p.position.x, p.position.y, mouseX, mouseY);
         if (d < p.size * 0.7 && d < hoveredDist) {
           hoveredDist = d;
@@ -1384,8 +1469,8 @@ function draw() {
   fill(0);
   noStroke();
   textAlign(CENTER, CENTER);
-  textSize(width * 0.06);
-  textLeading(width * 0.06);
+  textSize(width * 0.045);
+  textLeading(width * 0.045);
   textWrap(WORD);
   text("WORK", 0, 0, workW);
   pop();
@@ -1393,13 +1478,13 @@ function draw() {
   //bio box (top-right, symmetric to WORK at top-left)
   const bioCenterX = width - width * 0.10;
   const bioCenterY = height * 0.10;
-  const bioW = width * 0.15;
-  const bioH = height * 0.15;
+  const bioW = width * 0.1125;
+  const bioH = height * 0.1125;
   const bleft = bioCenterX - bioW * 0.5;
   const bright = bioCenterX + bioW * 0.5;
   const btop = bioCenterY - bioH * 0.5;
   const bbottom = bioCenterY + bioH * 0.5;
-  biohovered = mouseX >= bleft && mouseX <= bright && mouseY >= btop && mouseY <= bbottom;
+  biohovered = !navDisabled && mouseX >= bleft && mouseX <= bright && mouseY >= btop && mouseY <= bbottom;
   push();
   // draw in WEBGL space (translate from center)
   translate(-width/2 + bioCenterX, -height/2 + bioCenterY, 20);
@@ -1417,8 +1502,8 @@ function draw() {
   fill(0);
   noStroke();
   textAlign(CENTER, CENTER);
-  textSize(width * 0.06);
-  textLeading(width * 0.06);
+  textSize(width * 0.045);
+  textLeading(width * 0.045);
   textWrap(WORD);
   text("BIO", 0, 0, bioW);
   pop();
@@ -1426,13 +1511,13 @@ function draw() {
   //links box (bottom-right)
   const linksCenterX = width - width * 0.10;
   const linksCenterY = height - height * 0.10;
-  const linksW = width * 0.15;
-  const linksH = height * 0.15;
+  const linksW = width * 0.1125;
+  const linksH = height * 0.1125;
   const lleft = linksCenterX - linksW * 0.5;
   const lright = linksCenterX + linksW * 0.5;
   const ltop = linksCenterY - linksH * 0.5;
   const lbottom = linksCenterY + linksH * 0.5;
-  linkshovered = mouseX >= lleft && mouseX <= lright && mouseY >= ltop && mouseY <= lbottom;
+  linkshovered = !navDisabled && mouseX >= lleft && mouseX <= lright && mouseY >= ltop && mouseY <= lbottom;
   push();
   translate(-width/2 + linksCenterX, -height/2 + linksCenterY, 20);
   strokeWeight(4);
@@ -1448,8 +1533,8 @@ function draw() {
   fill(0);
   noStroke();
   textAlign(CENTER, CENTER);
-  textSize(width * 0.05);
-  textLeading(width * 0.05);
+  textSize(width * 0.0375);
+  textLeading(width * 0.0375);
   textWrap(WORD);
   text("LINKS", 0, 0, linksW);
   pop();
@@ -1457,13 +1542,13 @@ function draw() {
   //contact box (bottom-left, symmetric to LINKS at bottom-right)
   const contactCenterX = width * 0.10;
   const contactCenterY = height - height * 0.10;
-  const contactW = width * 0.15;
-  const contactH = height * 0.15;
+  const contactW = width * 0.1125;
+  const contactH = height * 0.1125;
   const cleft = contactCenterX - contactW * 0.5;
   const cright = contactCenterX + contactW * 0.5;
   const ctop = contactCenterY - contactH * 0.5;
   const cbottom = contactCenterY + contactH * 0.5;
-  contacthovered = mouseX >= cleft && mouseX <= cright && mouseY >= ctop && mouseY <= cbottom;
+  contacthovered = !navDisabled && mouseX >= cleft && mouseX <= cright && mouseY >= ctop && mouseY <= cbottom;
   push();
   translate(-width/2 + contactCenterX, -height/2 + contactCenterY, 20);
   strokeWeight(4);
@@ -1479,8 +1564,8 @@ function draw() {
   fill(0);
   noStroke();
   textAlign(CENTER, CENTER);
-  textSize(width * 0.05);
-  textLeading(width * 0.05);
+  textSize(width * 0.0375);
+  textLeading(width * 0.0375);
   textWrap(WORD);
   text("email", 0, 0, contactW);
   pop();
@@ -1520,18 +1605,91 @@ function draw() {
   // pop();
   shaderHovered = false;
 
-  // exit button (appears centered when gallery/bio/links/contact mode is active,
-  // but never over an open project — the project window has its own gold back button)
-  if ((galleryMode || bioMode || linksMode || contactMode) && !projectMode) {
-    const exitBtnW = width * 0.1;
-    const exitBtnH = height * 0.08;
-    const exitX = width / 2;
-    const exitY = height * 0.1;
-    const eLeft = exitX - exitBtnW * 0.5;
-    const eRight = exitX + exitBtnW * 0.5;
-    const eTop = exitY - exitBtnH * 0.5;
-    const eBottom = exitY + exitBtnH * 0.5;
-    exitHovered = mouseX >= eLeft && mouseX <= eRight && mouseY >= eTop && mouseY <= eBottom;
+  // Hover label: show the hovered project's title + subtitle over its cube.
+  if (galleryMode && !projectMode && hoveredProjectId >= 0) {
+    const hp = particles.find(p => p.projectId === hoveredProjectId);
+    const hpProj = projects[hoveredProjectId];
+    if (hp && hpProj) {
+      const labelMaxW = Math.max(120, hp.size * 1.3);
+      const titleSize = Math.max(width * 0.014, hp.size * 0.16);
+      const titleLineH = titleSize * 1.12;
+      const subtitleSize = Math.max(width * 0.009, hp.size * 0.085);
+      const subtitleLineH = subtitleSize * 1.28;
+      const stripMd = (s) => String(s || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      const hoverTitle = stripMd(hpProj.name).replace(/[‘’]/g, "'");
+      const subText = stripMd(hpProj.subtitle).trim();
+
+      push();
+      ortho(-width / 2, width / 2, -height / 2, height / 2, 0, width + height + 800);
+      translate(-width / 2 + hp.position.x, -height / 2 + hp.position.y, 400);
+      textFont(header);
+      textSize(titleSize);
+      const titleLines = wrapCanvasLines(hoverTitle, labelMaxW);
+      textFont(descFont);
+      textSize(subtitleSize);
+      const subtitleLines = subText ? wrapCanvasLines(subText, labelMaxW) : [];
+
+      let widest = 0;
+      textFont(header);
+      textSize(titleSize);
+      for (const ln of titleLines) widest = Math.max(widest, textWidth(ln));
+      if (subtitleLines.length) {
+        textFont(descFont);
+        textSize(subtitleSize);
+        for (const ln of subtitleLines) widest = Math.max(widest, textWidth(ln));
+      }
+      const padX = Math.max(10, hp.size * 0.07);
+      const padY = Math.max(7, hp.size * 0.05);
+      const gap = subtitleLines.length ? Math.max(3, hp.size * 0.025) : 0;
+      const blockH = titleLines.length * titleLineH +
+        (subtitleLines.length ? gap + subtitleLines.length * subtitleLineH : 0);
+
+      noStroke();
+      fill(0, 0, 0, 185);
+      rectMode(CORNER);
+      rect(-widest / 2 - padX, -blockH / 2 - padY, widest + padX * 2, blockH + padY * 2);
+
+      textAlign(CENTER, TOP);
+      let ty = -blockH / 2;
+      fill(gold);
+      textFont(header);
+      textSize(titleSize);
+      for (const ln of titleLines) {
+        text(ln, 0, ty);
+        ty += titleLineH;
+      }
+      if (subtitleLines.length) {
+        ty += gap;
+        fill(turquoise);
+        textFont(descFont);
+        textSize(subtitleSize);
+        for (const ln of subtitleLines) {
+          text(ln, 0, ty);
+          ty += subtitleLineH;
+        }
+      }
+      pop();
+      perspective(); // restore default perspective camera for the 3D scene
+    }
+  }
+
+  // exit button (appears centered when gallery/links/contact mode is active,
+  // but never over an open project or bio — those have their own gold back button)
+  if ((galleryMode || linksMode || contactMode) && !projectMode && !bioMode) {
+    const exitRect = getExitBackRect();
+    const exitBtnW = exitRect.w;
+    const exitBtnH = exitRect.h;
+    const exitX = exitRect.x + exitRect.w / 2;
+    const exitY = exitRect.y + exitRect.h / 2;
+    exitHovered = mouseX >= exitRect.x && mouseX <= exitRect.x + exitRect.w &&
+                  mouseY >= exitRect.y && mouseY <= exitRect.y + exitRect.h;
+
+    // When either overlapping cube is hovered (outside the button's own
+    // hitbox), make the back button mostly transparent. When the button itself
+    // is hovered, it becomes opaque gold.
+    const overlapCubeHovered = galleryMode && hoveredProjectId >= 0 &&
+      projectHitsExitBack(projects[hoveredProjectId]);
+    const exitFaded = overlapCubeHovered && !exitHovered;
 
     push();
     // Render under an orthographic projection so the button is exactly 1:1 with
@@ -1541,20 +1699,16 @@ function draw() {
     ortho(-width / 2, width / 2, -height / 2, height / 2, 0, width + height + 800);
     translate(-width/2 + exitX, -height/2 + exitY, 400);
     strokeWeight(4);
-    stroke(turquoise);
+    stroke(exitFaded ? color(64, 224, 208, 135) : turquoise);
     rectMode(CENTER);
-    if (exitHovered) {
-      fill(gold);
-    } else {
-      fill(turquoise);
-    }
+    fill(exitHovered ? gold : (exitFaded ? color(64, 224, 208, 80) : turquoise));
     rect(0, 0, exitBtnW, exitBtnH);
 
     // label
-    fill(0);
+    fill(exitFaded ? color(0, 0, 0, 140) : color(0));
     noStroke();
     textAlign(CENTER, CENTER);
-    textSize(width * 0.05);
+    textSize(width * 0.075);
     text("back", 0, 0);
     pop();
     perspective(); // restore the default perspective camera for the 3D scene
@@ -1579,13 +1733,14 @@ function draw() {
     imageBounds = []; // reset for this frame
     projectLinkRects = []; // reset inline-link rects for this frame
     const proj = projects[selectedProjectId];
-    const boxW = width * 0.8;    // a bit wider than the old 0.6
-    const boxH = height * 0.62;  // slightly taller so the larger text fits
+    const boxW = width * 0.9;    // 90% of the viewport
+    const boxH = height * 0.9;   // nearly full-screen project modal
     const boxX = (width - boxW) / 2;
     const boxY = (height - boxH) / 2;
     // Scale all project-window typography by the box's width change, so the
-    // text grows automatically if the window is ever widened further.
-    const boxScale = boxW / (width * 0.6);
+    // text grows automatically if the window is ever widened further. The
+    // larger 0.8 baseline keeps text smaller inside the bigger 90% modal.
+    const boxScale = boxW / (width * 0.8);
     // Viewport-aware type scale: below 1000px wide, don't let the font shrink
     // proportionally with the window — hold it at the size it would be at
     // 1000px so text stays readable on small screens. At >= 1000px it's 1,
@@ -1655,9 +1810,9 @@ function draw() {
     // gold "back" button — styled like the WORK/BIO/LINKS/email corner buttons
     // (hard corners, header font, turquoise outline), straddling the box's
     // top-left border so it slightly overlaps the window edge
-    const backBtnW = width * 0.06 * boxScale * typeScale;
-    const backBtnH = height * 0.035 * boxScale * typeScale;
-    const backOverhang = width * 0.0075 * boxScale * typeScale; // how far the button pokes past the border
+    const backBtnW = width * 0.12 * boxScale * typeScale;
+    const backBtnH = height * 0.07 * boxScale * typeScale;
+    const backOverhang = width * 0.015 * boxScale * typeScale; // how far the button pokes past the border
     const backBtnX = boxX - backOverhang;
     const backBtnY = boxY - backOverhang;
     const backHovered = mouseX >= backBtnX && mouseX <= backBtnX + backBtnW &&
@@ -1677,8 +1832,8 @@ function draw() {
     g.fill(0);
     g.textFont(header);
     g.textAlign(CENTER, CENTER);
-    g.textSize(width * 0.015 * boxScale * typeScale);
-    g.textLeading(width * 0.015 * boxScale * typeScale);
+    g.textSize(width * 0.03 * boxScale * typeScale);
+    g.textLeading(width * 0.03 * boxScale * typeScale);
     // no max-width here: with textAlign CENTER, p5 shifts x by +w/2 when a
     // width is given (unless rectMode is CENTER), which would push the label
     // off-center — so draw it exactly at the button's center instead
@@ -1697,7 +1852,24 @@ function draw() {
     g.textSize(titleSize);
     g.textLeading(titleLineH);
     const titleY = backBtnY + backBtnH + width * 0.02 * boxScale * titleScale;
-    const titleLines = wrapLines(proj.name, boxW - margin * 2);
+    // Header font has no typographic apostrophes; use ASCII so "It’s lit"
+    // doesn't draw a missing-glyph box.
+    const titleText = String(proj.name || '').replace(/[‘’]/g, "'");
+    const titleLines = wrapLines(titleText, boxW - margin * 2);
+
+    // subtitle (second line of each project entry) sits just below the title
+    const subtitleText = (proj.subtitle || '').trim();
+    const subtitleSize = width * 0.017 * boxScale * typeScale;
+    const subtitleLineH = subtitleSize * 1.35;
+    g.textFont(descFont);
+    g.textSize(subtitleSize);
+    g.textLeading(subtitleLineH);
+    const subtitleLayout = subtitleText
+      ? layoutLinkSegments(tokenizeInlineLinks(subtitleText), boxW - margin * 2)
+      : [];
+    const subtitleGap = subtitleLayout.length ? width * 0.006 * boxScale * typeScale : 0;
+    const subtitleY = titleY + titleLines.length * titleLineH + subtitleGap;
+    const titleBlockBottom = subtitleY + subtitleLayout.length * subtitleLineH;
 
     // description area (uses bigger descMargin)
     g.textFont(descFont);
@@ -1705,10 +1877,49 @@ function draw() {
     g.textLeading(width * DESC_LINE_RATIO * boxScale * typeScale);
     const descX = boxX + descMargin;
     const descW = boxW - descMargin * 2;
-    // description starts below the (possibly multi-line) title + a gap
-    const descTopY = titleY + titleLines.length * titleLineH + width * 0.03 * boxScale * titleScale;
+
+    // video/link projects get a prominent button centered under the
+    // title/subtitle and above the body text
+    const isSoundcloud = isSoundcloudUrl(proj.video);
+    const isExternalLink = isGithubUrl(proj.video) || isSoundcloud;
+    const videoLabel = isSoundcloud
+      ? 'listen on soundcloud'
+      : isExternalLink ? 'View on Github' : 'play video';
+    const videoLabelSize = width * 0.021 * boxScale * typeScale;
+    const videoBtnH = videoLabelSize * 2.0;
+    const videoGapY = width * 0.014 * boxScale * titleScale;
+    const videoBtnY = titleBlockBottom + videoGapY;
+    let videoBtnW = 0;
+    let videoIconD = 0;
+    let videoGap = 0;
+    let videoPadX = 0;
+    if (proj.video) {
+      g.textFont(header);
+      g.textSize(videoLabelSize);
+      const videoLabelW = g.textWidth(videoLabel);
+      if (isExternalLink) {
+        videoPadX = videoLabelSize * 0.9;
+        videoBtnW = videoPadX * 2 + videoLabelW;
+      } else {
+        videoIconD = videoLabelSize * 0.9;
+        videoGap = videoLabelSize * 0.55;
+        videoPadX = videoLabelSize * 0.8;
+        videoBtnW = videoPadX * 2 + videoIconD + videoGap + videoLabelW;
+      }
+    }
+    // description starts below the title/subtitle (and play button if any)
+    const descTopY = proj.video
+      ? videoBtnY + videoBtnH + videoGapY
+      : titleBlockBottom + width * 0.03 * boxScale * titleScale;
     const descBottomY = boxY + boxH - margin;
     const descH = descBottomY - descTopY;
+
+    const videoBtnX = boxX + (boxW - videoBtnW) / 2;
+
+    // restore description font metrics used for the measurement pass
+    g.textFont(descFont);
+    g.textSize(width * DESC_TEXT_RATIO * boxScale * typeScale);
+    g.textLeading(width * DESC_LINE_RATIO * boxScale * typeScale);
 
     // estimate total text height for scroll bounds
     g.textFont(descFont);
@@ -1792,53 +2003,40 @@ function draw() {
           lineW += w;
         } else {
           // preserve the leading space of the segment (gap after a link) and a
-          // trailing space after each word, so drawn words keep their spacing
-          const m = seg.text.match(/^(\s*)(.*)$/);
-          const lead = m[1] || '';
-          const rest = m[2] || '';
-          const words = rest.split(' ');
-          // segment is only whitespace (e.g. space between two links)
-          if (rest.trim() === '') {
-            if (lead) {
-              const w = g.textWidth(' ');
+          // trailing space after each word, so drawn words keep their spacing.
+          // Single newlines inside a description paragraph are hard line breaks.
+          const chunks = seg.text.split('\n');
+          for (let ci = 0; ci < chunks.length; ci++) {
+            if (ci > 0) flush();
+            const m = chunks[ci].match(/^(\s*)([\s\S]*)$/);
+            const lead = m[1] || '';
+            const rest = m[2] || '';
+            const words = rest.split(' ');
+            // segment is only whitespace (e.g. space between two links)
+            if (rest.trim() === '') {
+              if (lead) {
+                const w = g.textWidth(' ');
+                if (lineW + w > maxW && lineW > 0) flush();
+                line.push({ text: ' ', url: null, w });
+                lineW += w;
+              }
+              continue;
+            }
+            let first = true;
+            for (const word of words) {
+              if (word === '') continue;
+              const text = (first && lead) ? (lead + word + ' ') : (word + ' ');
+              first = false;
+              const w = g.textWidth(text);
               if (lineW + w > maxW && lineW > 0) flush();
-              line.push({ text: ' ', url: null, w });
+              line.push({ text, url: null, w });
               lineW += w;
             }
-            continue;
-          }
-          let first = true;
-          for (const word of words) {
-            if (word === '') continue;
-            const text = (first && lead) ? (lead + word + ' ') : (word + ' ');
-            first = false;
-            const w = g.textWidth(text);
-            if (lineW + w > maxW && lineW > 0) flush();
-            line.push({ text, url: null, w });
-            lineW += w;
           }
         }
       }
       flush();
       return lines;
-    }
-
-    // Draw a play-button overlay (white circle + black triangle) centered at (cx, cy).
-    function drawPlayButton(g, cx, cy, diameter) {
-      if (diameter <= 0) return;
-      const r = diameter / 2;
-      // translucent white circle
-      g.fill(255, 255, 255, 235);
-      g.noStroke();
-      g.ellipse(cx, cy, diameter);
-      // black play triangle pointing right
-      g.fill(0);
-      const s = r * 0.55;
-      g.triangle(
-        cx - s * 0.35, cy - s * 0.55,
-        cx - s * 0.35, cy + s * 0.55,
-        cx + s * 0.65, cy
-      );
     }
 
     // parse paragraphs from description (split on blank lines)
@@ -1863,6 +2061,8 @@ function draw() {
       }
     }
     const scrollMax = Math.max(0, totalTextH - descH);
+    projectScrollMax = scrollMax;
+    projectScrollPage = Math.max(lineH * 3, descH * 0.8);
     projectScrollY = constrain(projectScrollY, 0, scrollMax);
 
     // ── text scrims + title (scrims sit only under the text, not the whole
@@ -1873,13 +2073,22 @@ function draw() {
     g.textFont(header);
     g.textSize(titleSize);
     for (const ln of titleLines) titleWidest = Math.max(titleWidest, g.textWidth(ln));
+    if (subtitleLayout.length) {
+      g.textFont(descFont);
+      g.textSize(subtitleSize);
+      for (const line of subtitleLayout) {
+        let lineW = 0;
+        for (const seg of line) lineW += seg.w;
+        titleWidest = Math.max(titleWidest, lineW);
+      }
+    }
     g.noStroke();
     g.fill(0, 0, 0, 180);
     g.rect(
       boxX + boxW / 2 - titleWidest / 2 - titlePadX,
       titleY - titlePadY,
       titleWidest + titlePadX * 2,
-      titleLines.length * titleLineH + titlePadY * 2
+      (titleBlockBottom - titleY) + titlePadY + (proj.video ? 0 : titlePadY)
     );
 
     // title text
@@ -1893,11 +2102,74 @@ function draw() {
       g.text(titleLines[i], boxX + boxW / 2, titleY + i * titleLineH);
     }
 
-    // scrim behind the scrollable description viewport
-    const descPad = width * 0.012 * boxScale * typeScale;
-    g.noStroke();
-    g.fill(0, 0, 0, 170);
-    g.rect(descX - descPad, descTopY - descPad, descW + descPad * 2, descH + descPad * 2);
+    // subtitle text (supports inline [label](url) links, centered per line)
+    if (subtitleLayout.length) {
+      g.noStroke();
+      g.textFont(descFont);
+      g.textSize(subtitleSize);
+      g.textLeading(subtitleLineH);
+      g.textAlign(LEFT, TOP);
+      for (let i = 0; i < subtitleLayout.length; i++) {
+        const line = subtitleLayout[i];
+        let lineW = 0;
+        for (const seg of line) lineW += seg.w;
+        const startX = boxX + boxW / 2 - lineW / 2;
+        const y = subtitleY + i * subtitleLineH;
+        for (const seg of line) {
+          const x = startX + seg.x;
+          if (seg.url) {
+            g.fill(gold);
+            g.text(seg.text, x, y);
+            g.stroke(gold);
+            g.strokeWeight(1);
+            const ascent = descFont._textAscent(subtitleSize);
+            g.line(x, y + ascent + 2, x + seg.w, y + ascent + 2);
+            g.noStroke();
+            projectLinkRects.push({
+              x, y, w: seg.w, h: subtitleLineH,
+              url: seg.url, label: seg.text,
+            });
+          } else {
+            g.fill(turquoise);
+            g.text(seg.text, x, y);
+          }
+        }
+      }
+    }
+
+    // video/link button — prominent, centered below the title/subtitle and
+    // above the body text. Registered as a hit bound.
+    if (proj.video) {
+      const videoHovered = mouseX >= videoBtnX && mouseX <= videoBtnX + videoBtnW &&
+                           mouseY >= videoBtnY && mouseY <= videoBtnY + videoBtnH;
+      imageBounds.push({
+        x: videoBtnX, y: videoBtnY, w: videoBtnW, h: videoBtnH,
+        type: isExternalLink ? 'external-link' : 'videothumb',
+      });
+      g.noStroke();
+      g.strokeWeight(4);
+      g.stroke(turquoise);
+      g.fill(videoHovered ? color(255, 224, 122) : gold);
+      g.rect(videoBtnX, videoBtnY, videoBtnW, videoBtnH);
+      const iconCy = videoBtnY + videoBtnH / 2;
+      g.noStroke(); // label/icon should be fill-only (no turquoise outline)
+      if (videoIconD > 0) {
+        const iconCx = videoBtnX + videoPadX + videoIconD / 2;
+        const triS = videoIconD * 0.5;
+        g.fill(0);
+        g.triangle(
+          iconCx - triS * 0.35, iconCy - triS * 0.55,
+          iconCx - triS * 0.35, iconCy + triS * 0.55,
+          iconCx + triS * 0.65, iconCy
+        );
+      }
+      g.fill(0);
+      g.textFont(header);
+      g.textSize(videoLabelSize);
+      g.textLeading(videoLabelSize);
+      g.textAlign(LEFT, CENTER);
+      g.text(videoLabel, videoBtnX + videoPadX + videoIconD + videoGap, iconCy);
+    }
 
     // ── render pass ──────────────────────────────────────────
     g.push();
@@ -1924,16 +2196,51 @@ function draw() {
         // text — split into sentences, each on its own line. Inline links
         // ([label](url)) are drawn in gold + underlined, and their screen
         // rects are recorded so DOM anchors (createA) can overlay them.
-        g.fill(255); // white body text over the dark scrims
+        g.textFont(descFont);
+        g.textSize(descTextSize);
+        g.textLeading(lineH);
+        g.textAlign(LEFT, TOP);
         const sentences = part.split(sentenceRe);
+
+        // Lay out all sentences in this text block first so a single dark
+        // scrim can hug the actual text width/height. Short blocks (e.g.
+        // "It’s lit" credits) are centered as a group in the description area.
+        const block = [];
+        let blockW = 0;
+        let blockH = 0;
         for (let i = 0; i < sentences.length; i++) {
           const sentence = sentences[i].trim();
           if (!sentence) continue;
           const lines = layoutLinkSegments(tokenizeInlineLinks(sentence), descW);
+          let sentenceW = 0;
           for (const line of lines) {
+            for (const seg of line) sentenceW = Math.max(sentenceW, seg.x + seg.w);
+          }
+          blockW = Math.max(blockW, sentenceW);
+          blockH += lines.length * lineH;
+          block.push({ lines, lineCount: lines.length });
+        }
+        const blockContentW = Math.min(blockW, descW);
+        const blockOffsetX = Math.max(0, (descW - blockContentW) / 2);
+        if (block.length > 0) {
+          const scrimPadX = width * 0.012 * boxScale * typeScale;
+          g.noStroke();
+          g.fill(0, 0, 0, 165);
+          // no vertical scrim padding — keeps the gap/padding around the
+          // play button and between paragraphs free of the scrim
+          g.rect(
+            descX + blockOffsetX - scrimPadX,
+            drawY,
+            blockContentW + scrimPadX * 2,
+            blockH + (block.length - 1) * paraGap
+          );
+        }
+
+        for (const item of block) {
+          for (const line of item.lines) {
             for (const seg of line) {
-              const x = descX + seg.x;
-              const styleBase = `position:absolute;left:${seg.x}px;top:${contentY}px;font-size:${descTextSize}px;line-height:${lineH}px;font-family:'Space Grotesk',sans-serif;white-space:pre;color:rgba(0,0,0,0);pointer-events:auto;`;
+              const x = descX + blockOffsetX + seg.x;
+              const styleBase = `position:absolute;left:${blockOffsetX + seg.x}px;top:${contentY}px;font-size:${descTextSize}px;line-height:${lineH}px;font-family:'Space Grotesk',sans-serif;white-space:pre;color:rgba(0,0,0,0);pointer-events:auto;`;
               if (seg.url) {
                 // gold + underline on the canvas
                 g.fill(gold);
@@ -1957,6 +2264,7 @@ function draw() {
                 // selectable/copyable link in DOM text layer
                 textHTML += `<a href="${escHTML(seg.url)}" target="_blank" rel="noopener" style="${styleBase}text-decoration:none;">${escHTML(seg.text)}</a>`;
               } else {
+                g.fill(255); // white body text over the dark scrim
                 g.text(seg.text, x, drawY);
                 // selectable/copyable text in DOM text layer
                 if (seg.text.trim()) {
@@ -1976,13 +2284,24 @@ function draw() {
     g.drawingContext.restore();
     g.pop();
 
-    // scroll indicators (minimal triangles)
-    const indicatorSize = width * 0.02 * boxScale * typeScale;
-    const indicatorRight = boxX + boxW - margin * 0.5;
+    // scroll indicators (gold triangles overlapping the text scrim's right edge)
+    const indicatorSize = width * 0.007 * boxScale * typeScale;
+    const indicatorRight = descX + descW - indicatorSize * 2.2;
     const indicatorCenterY = (descTopY + descBottomY) / 2;
+    const indicatorHitHalf = Math.max(indicatorSize * 1.7, 16);
+    const indicatorUpCy = indicatorCenterY - indicatorSize * 1.75;
+    const indicatorDownCy = indicatorCenterY + indicatorSize * 1.75;
 
     if (projectScrollY > 0) {
-      g.fill(0);
+      const upHovered = mouseX >= indicatorRight - indicatorHitHalf &&
+                        mouseX <= indicatorRight + indicatorHitHalf &&
+                        mouseY >= indicatorUpCy - indicatorHitHalf &&
+                        mouseY <= indicatorUpCy + indicatorHitHalf;
+      imageBounds.push({
+        x: indicatorRight - indicatorHitHalf, y: indicatorUpCy - indicatorHitHalf,
+        w: indicatorHitHalf * 2, h: indicatorHitHalf * 2, type: 'scroll-up',
+      });
+      g.fill(upHovered ? color(255, 224, 122) : gold);
       g.noStroke();
       g.triangle(
         indicatorRight, indicatorCenterY - indicatorSize * 2.5,
@@ -1991,7 +2310,15 @@ function draw() {
       );
     }
     if (projectScrollY < scrollMax) {
-      g.fill(0);
+      const downHovered = mouseX >= indicatorRight - indicatorHitHalf &&
+                          mouseX <= indicatorRight + indicatorHitHalf &&
+                          mouseY >= indicatorDownCy - indicatorHitHalf &&
+                          mouseY <= indicatorDownCy + indicatorHitHalf;
+      imageBounds.push({
+        x: indicatorRight - indicatorHitHalf, y: indicatorDownCy - indicatorHitHalf,
+        w: indicatorHitHalf * 2, h: indicatorHitHalf * 2, type: 'scroll-down',
+      });
+      g.fill(downHovered ? color(255, 224, 122) : gold);
       g.noStroke();
       g.triangle(
         indicatorRight, indicatorCenterY + indicatorSize * 2.5,
@@ -2018,16 +2345,13 @@ function draw() {
     hideProjectTextLayer();
   }
 
-  // ── bio box (same layout as project box) ────────────────────
+  // ── bio box (styled like the project modal) ─────────────────
   if (bioMode && bioData) {
-    // Same responsive treatment as the project box: wider window, and a
-    // viewport-aware type scale that keeps text readable on small screens
-    // while leaving larger viewports unchanged.
-    const boxW = width * 0.8;
-    const boxH = height * 0.62;
+    const boxW = width * 0.9;
+    const boxH = height * 0.9;
     const boxX = (width - boxW) / 2;
     const boxY = (height - boxH) / 2;
-    const boxScale = boxW / (width * 0.6);
+    const boxScale = boxW / (width * 0.8);
     const typeScale = Math.max(width, 1000) / width;
     const margin = width * 0.04 * boxScale;
     const descMargin = width * 0.07 * boxScale;
@@ -2036,91 +2360,141 @@ function draw() {
     g.clear();
 
     // dimmed backdrop
-    // opaque dark base first so translucent teal stays consistent (no bleed-through)
     g.noStroke();
     g.fill(0);
     g.rect(0, 0, width, height);
     g.fill(tTurquoise);
     g.rect(0, 0, width, height);
 
-    // centered border with title
+    // bio image as full-bleed cover background, clipped inside the modal box
+    g.push();
+    g.drawingContext.save();
+    g.drawingContext.beginPath();
+    g.drawingContext.rect(boxX, boxY, boxW, boxH);
+    g.drawingContext.clip();
+    g.noStroke();
+    g.fill(15, 50, 48);
+    g.rect(boxX, boxY, boxW, boxH);
+    if (bioImage && bioImage.width > 0) {
+      const imgAspect = bioImage.width / bioImage.height;
+      const boxAspect = boxW / boxH;
+      let sx = 0, sy = 0, sw = bioImage.width, sh = bioImage.height;
+      if (imgAspect > boxAspect) {
+        sw = bioImage.height * boxAspect;
+        sx = (bioImage.width - sw) / 2;
+      } else {
+        sh = bioImage.width / boxAspect;
+        sy = (bioImage.height - sh) / 2;
+      }
+      g.image(bioImage, boxX, boxY, boxW, boxH, sx, sy, sw, sh);
+    }
+    g.drawingContext.restore();
+    g.pop();
+
+    // centered border
     g.strokeWeight(4);
     g.stroke(magenta);
     g.noFill();
     g.rect(boxX, boxY, boxW, boxH);
 
-    g.fill(gold);
+    // gold back button top-left (matches project modal)
+    const backBtnW = width * 0.12 * boxScale * typeScale;
+    const backBtnH = height * 0.07 * boxScale * typeScale;
+    const backOverhang = width * 0.015 * boxScale * typeScale;
+    const backBtnX = boxX - backOverhang;
+    const backBtnY = boxY - backOverhang;
+    const backHovered = mouseX >= backBtnX && mouseX <= backBtnX + backBtnW &&
+                        mouseY >= backBtnY && mouseY <= backBtnY + backBtnH;
+    bioBackBtn = { x: backBtnX, y: backBtnY, w: backBtnW, h: backBtnH };
+    g.strokeWeight(4);
+    g.stroke(turquoise);
+    g.rectMode(CORNER);
+    g.fill(backHovered ? color(255, 224, 122) : gold);
+    g.rect(backBtnX, backBtnY, backBtnW, backBtnH);
     g.noStroke();
-    g.textAlign(LEFT, TOP);
+    g.fill(0);
+    g.textFont(header);
+    g.textAlign(CENTER, CENTER);
     g.textSize(width * 0.03 * boxScale * typeScale);
-    g.textLeading(width * 0.035 * boxScale * typeScale);
-    const titleY = boxY + margin;
-    g.text('About', boxX + margin, titleY, boxW - margin * 2);
+    g.textLeading(width * 0.03 * boxScale * typeScale);
+    g.text('back', backBtnX + backBtnW / 2, backBtnY + backBtnH / 2);
+
+    // centered gold "About" title with dark scrim (matches project title)
+    const titleScale = Math.max(width, 600) / width;
+    const titleSize = width * 0.036 * boxScale * titleScale;
+    const titleLineH = width * 0.042 * boxScale * titleScale;
+    const titleY = backBtnY + backBtnH + width * 0.02 * boxScale * titleScale;
+    const titleText = 'About';
+    g.textFont(header);
+    g.textSize(titleSize);
+    g.textLeading(titleLineH);
+    const titleW = g.textWidth(titleText);
+    const titlePadX = width * 0.025 * boxScale * titleScale;
+    const titlePadY = width * 0.014 * boxScale * titleScale;
+    g.noStroke();
+    g.fill(0, 0, 0, 180);
+    g.rect(
+      boxX + boxW / 2 - titleW / 2 - titlePadX,
+      titleY - titlePadY,
+      titleW + titlePadX * 2,
+      titleLineH + titlePadY * 2
+    );
+    g.fill(gold);
+    g.textAlign(CENTER, TOP);
+    g.text(titleText, boxX + boxW / 2, titleY);
 
     // content area
-    g.fill(0);
-    g.textSize(width * DESC_TEXT_RATIO * boxScale * typeScale);
-    g.textLeading(width * DESC_LINE_RATIO * boxScale * typeScale);
     const contentX = boxX + descMargin;
     const contentW = boxW - descMargin * 2;
-    const contentTopY = titleY + width * 0.05 * boxScale * typeScale;
+    const contentTopY = titleY + titleLineH + width * 0.03 * boxScale * titleScale;
     const contentBottomY = boxY + boxH - margin;
     const contentH = contentBottomY - contentTopY;
-
-    g.textFont(descFont);
+    const descTextSize = width * DESC_TEXT_RATIO * boxScale * typeScale;
     const lineH = width * DESC_LINE_RATIO * boxScale * typeScale;
     const paraGap = lineH * 0.6;
-    const imageMaxH = height * 0.3 * boxScale;
     const sentenceRe = /(?<=\.)\s+(?=[A-Z0-9])/;
 
-    // same line counter used by the project box
-    function countWrappedLines(str, maxW) {
-      if (!str.trim()) return 0;
-      const rawLines = str.split('\n');
-      let total = 0;
-      for (const ln of rawLines) {
+    g.textFont(descFont);
+    g.textSize(descTextSize);
+    g.textLeading(lineH);
+
+    function wrapBioLines(str, maxW) {
+      const out = [];
+      if (!str.trim()) return out;
+      for (const ln of str.split('\n')) {
         if (!ln.trim()) continue;
         const words = ln.split(' ');
-        let lineCount = 1;
-        let lineW = 0;
-        for (const word of words) {
-          const wordW = g.textWidth(word + ' ');
+        let line = words[0];
+        let lineW = g.textWidth(line + ' ');
+        for (let i = 1; i < words.length; i++) {
+          const wordW = g.textWidth(words[i] + ' ');
           if (lineW + wordW > maxW && lineW > 0) {
-            lineCount++;
+            out.push(line);
+            line = words[i];
             lineW = wordW;
           } else {
+            line += ' ' + words[i];
             lineW += wordW;
           }
         }
-        total += lineCount;
+        out.push(line);
       }
-      return total;
+      return out;
     }
 
-    // ── measurement pass ──
-    let totalH = 0;
-
-    // bio image
-    let bioImgH = 0;
-    if (bioImage && bioImage.width > 0) {
-      bioImgH = Math.min(contentW / (bioImage.width / bioImage.height), imageMaxH);
-      totalH += bioImgH + paraGap;
-    }
-
-    // bio body text (split into sentences)
     const body = bioData.body || '';
-    const sentences = body.split(sentenceRe);
-    for (let i = 0; i < sentences.length; i++) {
-      const s = sentences[i].trim();
-      if (!s) continue;
-      totalH += countWrappedLines(s, contentW) * lineH;
-      totalH += paraGap;
+    const sentences = body.split(sentenceRe).map(s => s.trim()).filter(s => s);
+
+    // measurement pass
+    let totalH = 0;
+    for (const s of sentences) {
+      totalH += wrapBioLines(s, contentW).length * lineH + paraGap;
     }
+    bioScrollMax = Math.max(0, totalH - contentH);
+    bioScrollPage = Math.max(lineH * 3, contentH * 0.8);
+    bioScrollY = constrain(bioScrollY, 0, bioScrollMax);
 
-    const scrollMax = Math.max(0, totalH - contentH);
-    bioScrollY = constrain(bioScrollY, 0, scrollMax);
-
-    // ── render pass ──
+    // render pass (scrollable text, clipped to content area)
     g.push();
     g.drawingContext.save();
     g.drawingContext.beginPath();
@@ -2129,54 +2503,86 @@ function draw() {
 
     let drawY = contentTopY - bioScrollY;
     g.textFont(descFont);
-    g.textSize(width * DESC_TEXT_RATIO * boxScale * typeScale);
+    g.textSize(descTextSize);
     g.textLeading(lineH);
+    g.textAlign(LEFT, TOP);
+    const scrimPadX = width * 0.012 * boxScale * typeScale;
 
-    // bio image
-    if (bioImage && bioImage.width > 0) {
-      const aspect = bioImage.width / bioImage.height;
-      const displayH = Math.min(contentW / aspect, imageMaxH);
-      const displayW = displayH * aspect;
-      const imgX = contentX + (contentW - displayW) / 2;
-      g.image(bioImage, imgX, drawY, displayW, displayH);
-      drawY += displayH + paraGap;
-    }
-
-    // bio body text
-    g.fill(0);
     for (const sentence of sentences) {
-      const s = sentence.trim();
-      if (!s) continue;
-      const sLines = countWrappedLines(s, contentW);
-      g.text(s, contentX, drawY, contentW);
-      drawY += sLines * lineH + paraGap;
+      const lines = wrapBioLines(sentence, contentW);
+      if (!lines.length) continue;
+      let blockW = 0;
+      for (const ln of lines) blockW = Math.max(blockW, g.textWidth(ln));
+      const blockContentW = Math.min(blockW, contentW);
+      const blockOffsetX = Math.max(0, (contentW - blockContentW) / 2);
+      const blockH = lines.length * lineH;
+      g.noStroke();
+      g.fill(0, 0, 0, 165);
+      g.rect(
+        contentX + blockOffsetX - scrimPadX,
+        drawY,
+        blockContentW + scrimPadX * 2,
+        blockH
+      );
+      g.fill(255);
+      for (let i = 0; i < lines.length; i++) {
+        g.text(lines[i], contentX + blockOffsetX, drawY + i * lineH);
+      }
+      drawY += blockH + paraGap;
     }
 
     g.drawingContext.restore();
     g.pop();
 
-    // scroll indicators
-    const indicatorSize = width * 0.02 * boxScale * typeScale;
-    const indicatorRight = boxX + boxW - margin * 0.5;
+    // scroll indicators (match project modal: small gold triangles, clickable)
+    const indicatorSize = width * 0.007 * boxScale * typeScale;
+    const indicatorRight = contentX + contentW - indicatorSize * 2.2;
     const indicatorCenterY = (contentTopY + contentBottomY) / 2;
+    const indicatorHitHalf = Math.max(indicatorSize * 1.7, 16);
+    const indicatorUpCy = indicatorCenterY - indicatorSize * 1.75;
+    const indicatorDownCy = indicatorCenterY + indicatorSize * 1.75;
+    bioScrollBounds = [];
 
     if (bioScrollY > 0) {
-      g.fill(0);
+      const upHovered = mouseX >= indicatorRight - indicatorHitHalf &&
+                        mouseX <= indicatorRight + indicatorHitHalf &&
+                        mouseY >= indicatorUpCy - indicatorHitHalf &&
+                        mouseY <= indicatorUpCy + indicatorHitHalf;
+      bioScrollBounds.push({
+        x: indicatorRight - indicatorHitHalf, y: indicatorUpCy - indicatorHitHalf,
+        w: indicatorHitHalf * 2, h: indicatorHitHalf * 2, type: 'scroll-up',
+      });
+      g.fill(upHovered ? color(255, 224, 122) : gold);
       g.noStroke();
-      g.triangle(indicatorRight, indicatorCenterY - indicatorSize * 2.5,
+      g.triangle(
+        indicatorRight, indicatorCenterY - indicatorSize * 2.5,
         indicatorRight - indicatorSize * 1.5, indicatorCenterY - indicatorSize * 1,
-        indicatorRight + indicatorSize * 1.5, indicatorCenterY - indicatorSize * 1);
+        indicatorRight + indicatorSize * 1.5, indicatorCenterY - indicatorSize * 1
+      );
     }
-    if (bioScrollY < scrollMax) {
-      g.fill(0);
+    if (bioScrollY < bioScrollMax) {
+      const downHovered = mouseX >= indicatorRight - indicatorHitHalf &&
+                          mouseX <= indicatorRight + indicatorHitHalf &&
+                          mouseY >= indicatorDownCy - indicatorHitHalf &&
+                          mouseY <= indicatorDownCy + indicatorHitHalf;
+      bioScrollBounds.push({
+        x: indicatorRight - indicatorHitHalf, y: indicatorDownCy - indicatorHitHalf,
+        w: indicatorHitHalf * 2, h: indicatorHitHalf * 2, type: 'scroll-down',
+      });
+      g.fill(downHovered ? color(255, 224, 122) : gold);
       g.noStroke();
-      g.triangle(indicatorRight, indicatorCenterY + indicatorSize * 2.5,
+      g.triangle(
+        indicatorRight, indicatorCenterY + indicatorSize * 2.5,
         indicatorRight - indicatorSize * 1.5, indicatorCenterY + indicatorSize * 1,
-        indicatorRight + indicatorSize * 1.5, indicatorCenterY + indicatorSize * 1);
+        indicatorRight + indicatorSize * 1.5, indicatorCenterY + indicatorSize * 1
+      );
     }
 
     // render as textured plane
     drawOverlayPlane(g);
+  } else {
+    bioBackBtn = null;
+    bioScrollBounds = [];
   }
 
   // FX feature disabled for now (return to later)
@@ -2238,6 +2644,50 @@ function mouseClicked() {
     return;
   }
 
+  // While a project modal is open it owns all clicks, so the larger modal
+  // can't accidentally trigger the corner nav buttons underneath it.
+  if (projectMode && selectedProjectId >= 0) {
+    // clicking the gold "back" button in the box's upper-left corner closes it
+    if (projectBackBtn &&
+        mouseX >= projectBackBtn.x && mouseX <= projectBackBtn.x + projectBackBtn.w &&
+        mouseY >= projectBackBtn.y && mouseY <= projectBackBtn.y + projectBackBtn.h) {
+      projectMode = false;
+      return;
+    }
+    const proj = projects[selectedProjectId];
+    for (let b of imageBounds) {
+      if (mouseX >= b.x && mouseX <= b.x + b.w &&
+          mouseY >= b.y && mouseY <= b.y + b.h) {
+        handleProjectHitBound(b, proj);
+        return;
+      }
+    }
+    // close project box only when clicking outside the box area (uses the
+    // live projectBox rect from the render pass so it matches the drawn box)
+    const b = projectBox;
+    if (b) {
+      const outside = mouseX < b.x || mouseX > b.x + b.w || mouseY < b.y || mouseY > b.y + b.h;
+      if (outside) projectMode = false;
+    }
+    return;
+  }
+
+  // Bio modal owns its back button and clickable scroll arrows.
+  if (bioMode) {
+    if (bioBackBtn &&
+        mouseX >= bioBackBtn.x && mouseX <= bioBackBtn.x + bioBackBtn.w &&
+        mouseY >= bioBackBtn.y && mouseY <= bioBackBtn.y + bioBackBtn.h) {
+      bioMode = false;
+      return;
+    }
+    for (const b of bioScrollBounds) {
+      if (mouseX >= b.x && mouseX <= b.x + b.w &&
+          mouseY >= b.y && mouseY <= b.y + b.h) {
+        scrollBioBy(b.type === 'scroll-up' ? -bioScrollPage : bioScrollPage);
+        return;
+      }
+    }
+  }
 
   if(wHovered && galleryMode && !bioMode && !linksMode){ //a way to get out of gallery mode
     galleryMode = false;
@@ -2315,53 +2765,17 @@ function mouseClicked() {
   //   return;
   // }
 
-  // click on an image inside a project box
-  // [videothumb:N] launches the project video; [image:N] is reserved for future expand
-  // (check BEFORE the "close box when clicking outside" else-if)
-  if (projectMode && selectedProjectId >= 0) {
-    // clicking the gold "back" button in the box's upper-left corner closes it
-    if (projectBackBtn &&
-        mouseX >= projectBackBtn.x && mouseX <= projectBackBtn.x + projectBackBtn.w &&
-        mouseY >= projectBackBtn.y && mouseY <= projectBackBtn.y + projectBackBtn.h) {
-      projectMode = false;
-      return;
-    }
-    const proj = projects[selectedProjectId];
-    for (let b of imageBounds) {
-      if (mouseX >= b.x && mouseX <= b.x + b.w &&
-          mouseY >= b.y && mouseY <= b.y + b.h) {
-        if (b.type === 'videothumb' && proj && proj.video) {
-          projectMode = false;
-          showProjectVideo(proj.video);
-          return;
-        }
-        // regular [image:N] image clicked — nothing yet (future: expand)
-        break;
-      }
-    }
-  }
-
-  // cube clicks are disabled while a project is open
+  // cube clicks are disabled while a project is open (handled above)
   if (galleryMode && !projectMode && hoveredProjectId >= 0) {
     if (selectedProjectId !== hoveredProjectId) {
       projectScrollY = 0; // reset scroll for new project
     }
     selectedProjectId = hoveredProjectId;
     projectMode = true;
-  } else if (galleryMode && projectMode && !exitHovered) {
-    // close project box only when clicking outside the box area (uses the
-    // live projectBox rect from the render pass so it matches the drawn box)
-    const b = projectBox;
-    if (b) {
-      const outside = mouseX < b.x || mouseX > b.x + b.w || mouseY < b.y || mouseY > b.y + b.h;
-      if (outside) {
-        projectMode = false;
-      }
-    }
   } else if (bioMode && !exitHovered) {
     // close bio box when clicking outside (keep in sync with the drawn box)
-    const bw = width * 0.8;
-    const bh = height * 0.62;
+    const bw = width * 0.9;
+    const bh = height * 0.9;
     const bx = (width - bw) / 2;
     const by = (height - bh) / 2;
     if (mouseX < bx || mouseX > bx + bw || mouseY < by || mouseY > by + bh) {
@@ -2371,14 +2785,12 @@ function mouseClicked() {
 }
 
 function mouseWheel(event) {
+  if (videoMode) return false;
   if (projectMode) {
-    // If the wheel happened over the selectable text box, let native scrolling handle it.
-    const t = event && (event.target || event.srcElement);
-    if (t && projectTextBox && (t === projectTextBox.elt || projectTextBox.elt.contains(t))) {
-      return false; // prevent page scroll, but don't double-add delta
-    }
+    // Scroll the project text directly and mirror it into the selectable DOM
+    // box. (Returning false makes p5 preventDefault, so we can't rely on the
+    // browser's native scroll here — even when the wheel targets the DOM box.)
     projectScrollY += event.delta;
-    // keep DOM text box in sync when scrolling via canvas
     if (projectTextBox) projectTextBox.elt.scrollTop = projectScrollY;
     return false; // prevent page scroll
   }
@@ -2391,12 +2803,8 @@ function mouseWheel(event) {
 // Touch (mobile) scrolling for the scrollable overlays.
 // Dragging up moves content up (scrolls forward), matching natural touch scroll.
 function touchMoved() {
+  if (videoMode) return false;
   if (projectMode) {
-    // Native scroll handles touches on the selectable text box.
-    const t = (window.event && (window.event.target || window.event.srcElement));
-    if (t && projectTextBox && (t === projectTextBox.elt || projectTextBox.elt.contains(t))) {
-      return false;
-    }
     projectScrollY += (pmouseY - mouseY);
     if (projectTextBox) projectTextBox.elt.scrollTop = projectScrollY;
     return false; // prevent the page from scrolling
@@ -2742,53 +3150,88 @@ function createVimeoIframe() {
   vimeoIframe.hide(); // start hidden
 }
 
-// Convert a vimeo.com URL to a player.vimeo.com embed URL
-function vimeoPlayerUrl(url) {
-  const m = url.match(/vimeo\.com\/(\d+)/);
-  if (m) {
-    return `https://player.vimeo.com/video/${m[1]}?autoplay=1&loop=1&autopause=0`;
-  }
-  return url; // not a Vimeo URL, use as-is
+function isGithubUrl(url) {
+  return /^https?:\/\/(?:www\.)?github\.com\//i.test(url || '');
 }
 
-// Show a Vimeo video full-screen (src is set here, inside the click handler,
-// so the browser treats it as a user-gesture-initiated autoplay with sound)
-function showProjectVideo(vimeoUrl) {
+function isSoundcloudUrl(url) {
+  return /^https?:\/\/(?:www\.|m\.)?soundcloud\.com\//i.test(url || '');
+}
+
+function youtubeVideoId(url) {
+  const m = String(url || '').match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/i
+  );
+  return m ? m[1] : null;
+}
+
+// Convert a Vimeo or YouTube URL to an embed URL. Other URLs are returned as-is.
+function videoPlayerInfo(url) {
+  const vimeo = String(url || '').match(/vimeo\.com\/(?:manage\/videos\/)?(\d+)/i);
+  if (vimeo) {
+    return {
+      provider: 'vimeo',
+      embedUrl: `https://player.vimeo.com/video/${vimeo[1]}?autoplay=1&loop=1&autopause=0`,
+    };
+  }
+  const yt = youtubeVideoId(url);
+  if (yt) {
+    return {
+      provider: 'youtube',
+      embedUrl: `https://www.youtube.com/embed/${yt}?autoplay=1&loop=1&playlist=${yt}&playsinline=1&rel=0`,
+    };
+  }
+  return { provider: 'other', embedUrl: url };
+}
+
+// Show a Vimeo or YouTube video full-screen (src is set here, inside the click
+// handler, so the browser treats it as a user-gesture-initiated autoplay)
+function showProjectVideo(videoUrl) {
   if (!vimeoIframe) return;
+  // Hide the selectable text overlay while the video is up; it will be rebuilt
+  // when we return to the launching project modal.
+  hideProjectTextLayer();
+  syncProjectLinks([]);
   // Stop gallery rendering and show the loading text FIRST,
   // then load the video — this prevents the "play" event arriving
   // before the loading text is up.
   videoMode = true;
   videoLoaded = false;
 
-  const playerUrl = vimeoPlayerUrl(vimeoUrl);
-  vimeoIframe.attribute('src', playerUrl);
+  const player = videoPlayerInfo(videoUrl);
+  vimeoIframe.attribute('src', player.embedUrl);
 
   // Keep the iframe hidden until the video is actually ready, so the
   // loading text (drawn on the canvas at z-index 1) isn't covered by
-  // the Vimeo iframe (z-index 9999) with its controls visible.
+  // the video iframe (z-index 9999) with its controls visible.
   const revealVideo = function () {
     if (videoLoaded) return; // already revealed
     videoLoaded = true;
     showVimeoBackground();
   };
 
-  // fallback: reveal after 6 s even if Vimeo never fires "play"
+  // fallback: reveal after 6 s even if the player never fires an event
   setTimeout(revealVideo, 6000);
 
-  // Use the official Vimeo Player API to reliably detect when playback starts
-  if (typeof Vimeo !== 'undefined' && Vimeo.Player) {
-    // Wait for the iframe to finish loading before creating the Player
+  if (player.provider === 'vimeo' && typeof Vimeo !== 'undefined' && Vimeo.Player) {
+    // Use the official Vimeo Player API to reliably detect playback start
     const onLoad = function () {
       vimeoIframe.elt.removeEventListener('load', onLoad);
       try {
-        const player = new Vimeo.Player(vimeoIframe.elt);
+        const vimeoPlayer = new Vimeo.Player(vimeoIframe.elt);
         // Both 'play' and 'loaded' dismiss the loading text and reveal the video
-        player.on('play', revealVideo);
-        player.on('loaded', revealVideo);
+        vimeoPlayer.on('play', revealVideo);
+        vimeoPlayer.on('loaded', revealVideo);
       } catch (e) {
         // API failed, fallback to the 6 s timeout above
       }
+    };
+    vimeoIframe.elt.addEventListener('load', onLoad);
+  } else if (player.provider === 'youtube') {
+    // YouTube has no lightweight event hook here; reveal once its iframe loads.
+    const onLoad = function () {
+      vimeoIframe.elt.removeEventListener('load', onLoad);
+      revealVideo();
     };
     vimeoIframe.elt.addEventListener('load', onLoad);
   }

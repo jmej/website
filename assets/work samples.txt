@@ -1,0 +1,369 @@
+﻿
+Unknown atmospheres 
+light/video design, creative coding, animation
+
+
+An installation in collaboration with Hopscotch (physical build), Seth Nehil (sound), Unknown Atmospheres is a 27,000 RGB LED / volumetric video piece currently on display in all 3 Hopscotch locations; Portland, San Antonio, and Los Angeles.
+
+
+I built a code framework in Java/Processing that includes a 3d rendered simulation for LED control over artnet to a custom volumetric grid. Within this framework I designed and programmed all of the LED behaviors/animations. I then sequenced these bespoke animations using midi notes allowing for tightly synchronized choreographic gestures alongside Seth Nehil’s multi-channel sound score.
+
+
+https://vimeo.com/1255700534
+
+
+
+
+Exchange 
+Interactive sound and light installation 
+
+
+Exchange is an interactive sound and light installation that draws people into an unusual musical experience. Frosted LED tubes illuminate and play an accompanying tone as individuals move around the sculptural form. The notes and lights layer and harmonically resonate as multiple peoples’ motion trigger the piece simultaneously via ultrasonic rangefinders. This piece was a collaboration with Ethan Rose, together we make work under the moniker Parallel Studio.
+
+
+Exchange was supported by the Pioneer Courthouse Square ‘Houseguest’ grant.
+
+
+https://vimeo.com/181707592
+
+
+Dahlias 
+audio/video composition
+
+
+a deuteranomalous flower meditation
+
+
+materials and details:
+photo taken at the swan island dahlia festival 2025 (where they kindly provide corrective sunglasses for those of us with deuteranomaly). 
+
+
+This piece is an analog video synthesis and sound driven exploration/response to existent deuteranomalous color-blinded assistive technology, analog communication tech, and flowers.
+
+
+RGB color separation done by an LZX TBC2
+To simulate a wide range of deuteranomalous perceptions, the slow cycling subduing and enhancing of green information in the RGB signal was done with a Syntonie vu006 and LZX SMX3
+
+
+glitch/comms/modem sound design done using a diy Serge modular; Ken Stone VCO into Serge VCFQ with cutoff and q are manually played live with a Serge TKB
+
+
+TKB voltages also allow and suppress luma-keyed feedback (achieved with LZX tbc2, bridge, keychain, and proc modules)
+
+
+video re-encoded by a Syntonie vu007b and recorded directly to an Aja Kipro
+Rhodes played live through a JLM BA500 preamp into a JLM LA500 compressor through an eventide space
+Additional rhodes also sampled and processed with graintopia running on a norns
+audio captured with an RME fireface 800
+
+
+https://www.youtube.com/watch?v=X9kyot_JyYM
+
+
+
+
+unityGain 
+HDLA, showcases, panning tools
+
+
+unityGain is a 32 channel HDLA (high density loudspeaker array) that I designed, built, taught on, and ran showcases for during my tenure at Portland Community College.
+
+
+unityGain has been utilized for many showcases, events, installations, and residencies - some of which I led, some of which were led by colleagues.
+
+
+The system comprises of 32-48 Meyer speakers, a set of MOTU AVB interfaces, and a group of Max and PureData patches I authored to provide students and visiting artists with a wide ranging and easy to use interface for creating multi channel audio works. This represents a democratization of technologies like VBAP, MIAP, SPAT, WFS, among many other spatialization techniques. It has been designed for temporary deployment as well as semi-permanent institutional installation. 
+
+
+unityGain is the first (and to my knowledge only) HDLA at an open access education facility. 
+Please see my CV for a list of activations.
+
+
+Quiet storm
+Light and sound installation
+
+
+An exploration in oppositions, probability, and hypnotism Quiet Storm was created by repurposing the  one-off lifestyle object built by Zach Archer that he called the ‘hypnotable’. II reprogrammed and recontextualized it to create an endless soundscape that creates a soothing storm of active but hypnotic experience. Quiet Storm is designed to be a respite from the conference (VideoSync 2025 and later installed at Teardown 2026). A quiet corner to disappear for a few minutes or longer.
+
+
+  
+  
+
+https://vimeo.com/1258243428
+
+
+The Beacon at Nike
+Multichannel Audio/Video installation
+
+
+The Beacon was a three story sculpture suspended in the atrium of Nike’s newest NYC Flagship. 40 speakers, 29 screens and 70 programmable lights were positioned across the form to create a multimedia spectacle. We worked alongside the Nike design team with a host of other vendors to create a unified multimedia experience.Speakers were positioned to play audio across three floors of retail space, amplifying different experiences as you moved around the sculpture. Audio programming was done using Pure Data and synchronized over OSC with the video content running from Processing.
+
+
+This piece was a collaboration with Ethan Rose, together we make work under the moniker Parallel Studio.
+
+
+https://vimeo.com/307340446
+
+
+Variation
+A permanent sound installation at University of Oregon (with Ethan Rose)
+
+
+Variation is a site-specific sound installation in the lobby of Berwick Hall at the University of Oregon. The piece sonically activates the lobby by altering sound that happens in the adjacent rehearsal space. When the rehearsal space is active, microphones mounted in the ceiling pick up realtime audio that is then sent to custom software I wrote using Pure Data. The software shifts and collages the rehearsal space sound before broadcasting it back through the speaker sculpture designed by Ethan Rose in the lobby. The result is a time stretched, pitch shifted echo of whatever sounds are unfolding in the rehearsal space.
+
+
+This piece was a collaboration with Ethan Rose, together we make work under the moniker Parallel Studio.
+
+
+https://vimeo.com/233393372
+
+
+
+
+Direct path to detour
+Sound composition, live performance
+
+
+Direct Path to Detour is a new dance work by Portland-based choreographer Takahiro Yamamoto. Grounded in the idea that a sense of who we are is rooted in our embodied experiences, this dance evokes mental and physical states at the intersection of value systems, social pressures, expectations, and personal experiences of four dancers, all of whom have an intimate relationship with bridging multiple societies by birth, residence, upbringing and/or religion. Direct Path to Detour envelops the performers in a poetic, visceral experience of resistance, surrender, sincerity, and fiction. 
+
+
+Nov 9-10, 2017 Contemporary Art Center, Cincinnati, OH
+Oct 27-29, 2017 DiverseWorks, Houston, TX
+May 4-7, 2017 Portland Institute for Contemporary Art, Portland, OR [PREMIERE] 
+
+
+Excerpt:
+https://vimeo.com/515502653
+
+
+Choreographed by Takahiro Yamamoto
+Performed by Julian Barnett, Ayako Kataoka/Crystal Jiko, sidony o'neal & Takahiro Yamamoto
+Music composed and performed by Jesse Mejía
+Dramaturgy by Lu Yim
+Costume design by Heather Treadway
+Costume consultancy by sidony o'neal
+Lighting design by Jeff Forbes
+Direct Path to Detour is a National Performance Network (NPN) Creation Fund Project, co-commissioned by PICA in partnership with Contemporary Arts Center Cincinnati, DiverseWorks, and NPN. The Creation Fund is supported by the Doris Duke Charitable Foundation, Ford foundation, and the National Endowment for the Arts. The project also received funding from the Japan Foundation through the Performing Arts Japan program.
+
+
+CHOIR
+An interdisciplinary social practice project
+
+
+CHOIR, is a process-focused practice in which a group of self selected, previously inexperienced singers meet weekly to sing, learn and perform challenging modern choral repertoire, in interdisciplinary occasional collaboration with choreographers and visual/performance artists. The practice of singing together in a low-pressure environment becomes an incubator for artistically powerful performance while allowing non-expert singers to gradually become expert and to sing repertoire which is typically out of the range and scope of a traditional community choir. 
+
+
+Northern Lights, a choreographic collaboration with Taka Yamamoto
+https://vimeo.com/136639944
+
+
+Spiritu Sanctu, a choreographic collaboration with Taka Yamamoto and Saxophonist Jonathan Sielaf (golden retriever)
+https://vimeo.com/136982841
+
+
+Excerpts Presented at Studio II, Portland as a part of N.E.W. Residency in March 2015 
+
+
+Semaphore
+A collaboration with Audra Wolowiac
+
+
+A multi-layered collaborative project with Audra Wolowiac, the Jaramillo Neuroscience Lab at the University of Oregon, composer Jesse Mejía + CHOIR, and typeface design with Maurann Stein. commissioned by the Oregon Arts Commission's Percent for Art in Public Places Program and supported by Third Culture Projects, a series that invited collaborations between scientists working in the Lewis Integrative Science Building at the University of Oregon with artists from across the country. 
+2016 
+
+
+Semaphore was an investigation that led me to compose a piece for my group CHOIR that investigates the blurry line between speaking and singing. Through an invented choral language communicated through semaphore I led CHOIR through a graphic score interpretation using a piece of subtractive poetry/visual art by Audra Wolowiac. Third Culture was funded through the Oregon Arts Commission's Percent for Art in Public Places Program. 
+  
+  
+  
+  
+
+  
+
+
+
+
+
+It’s lit
+Sound design and score for a short film
+A woman’s indulgent night in alone takes a drastic turn.
+
+
+https://vimeo.com/345602823
+
+
+Written and Directed by : Alberta Poon
+Creative Producer : Sarah Baker
+DP : Scott Uyeda
+Production Designer : Gabi Villasenor
+Talent : Kyra Richards
+Assistant Camera : Victoria Lahti
+Field Audio : Raquel Divar
+Gaffer/Grip : David Van Auken
+Stylist : Sarah Baker
+HMUA : Stormy Brady
+Food Stylist and BTS Photographer : Salimatu Amabebe
+PA : Michelle Gonzales
+Sound Designer and Score : Jesse Mejia
+Editor/Colorist/Special FX : Alberta Poon
+Production House : Boogie Buffet Productions
+
+
+
+
+
+
+
+
+
+
+
+
+Unearth 
+Sound design and performance
+
+
+Unearth is a video and performance piece by Peter Simensky
+unearth began with the discovery of a series of black and white photographs published in the Sandy Gazette of doomed mining ventures in the Oregon wilderness. In the early 20th century Welches Oregon, homesteaders looking to stake their claim in the ever exploited gold rim on the Pacific Coast, dug a series of small mines along the foothills of Mt Hood. Enticed by the prospect of a shiny flake surface in the stone – pyrite, colloquially known as fool’s gold drew them deeper – gold was never found.
+unearth takes from the historical document, abstracting seduction in fleeting spectral forms both recorded on location and staged in real time. unearth includes video, light works, sound, hand moves, costuming, and a large scale printed curtain.
+Peter and I engaged in a process for this that involved travelling to the cave in central Oregon where he had shot footage of pyrite dust swirling in the sun rays Skylight Cave. I collected sounds, audio impulses, and inspiration for the live score that became the soundtrack of the video piece, as well as material I used live for the performance.
+Excerpt taken from Performance at Portland Institute of Contemporary Art in 2019
+<needs to be uploaded from my work samples folder>
+
+
+Elements
+Permanent weather-reactive sound installation
+
+
+Elements, commissioned by Bora Architects, is a permanent sound installation in a newly constructed building on the Microsoft Campus in Redmond, WA. The resulting installation musically activates the interior space of the lobby by utilizing the weather conditions directly outside. To achieve this effect, a weather station, mounted onto the roof of the building, continuously captures changes in the weather. The resulting data stream, containing wind speed, temperature, precipitation, and sunlight, is instantly interpreted by software, which subsequently triggers musical sounds that playback through around one hundred speakers mounted into the lobby's ceiling. In this way, the continually shifting nature of weather at the site is represented in real-time by a constantly changing musical composition.
+This piece was a collaboration with Ethan Rose, together we make work under the moniker Parallel Studio.
+
+
+https://vimeo.com/143019865
+
+
+midi2DMX
+Open source hardware/software for DMX light control
+
+
+midi2DMX is a project I created and published under an open source license to enable artists to easily and cheaply control DMX lights from any software capable of sending MIDI cc messages. It eventually became a key aspect of the PCC interactivity lab as a teaching aid and for many years now has been a favorite project among students and other artists around the world.
+
+
+https://github.com/jmej/MIDI2DMX
+
+
+  
+  
+  
+
+
+
+A public experiment
+Interactive contemporary dance interface and public choreographic experiment
+
+
+An arcane control panel compels members of the public to interact and unwittingly provide choreographic instructions to a dancer on a tiny stage. This piece was a collaboration with dance company Bobbevy (Suniti Dernovsek and David Stein)
+
+
+https://vimeo.com/manage/videos/26405008?
+
+
+Approaches to Hollow Center
+Live sound for choreography
+
+
+I performed live sound for 1 instance of the dance portion of Taka Yamamoto’s multimodal project Hollow Center, exploring ideas of erasure/nothingness and existence/being. At each iteration, Yamamoto finds a local duet partner of diaspora to work with for a week before the presentation, constantly evolving and changing its artistic trajectory with new perspectives. Together, they approach the dynamic relationship of nothingness and being as a constantly shifting condition.
+
+
+<get images from Meg>
+
+
+June 22, 2026 | Portland, OR | Portland Institute for Contemporary Art
+Created and performed by Takahiro Yamamoto & Patricia Vázquez Gómez
+Sound by Jesse Mejía
+Lighting by Molly Gardner 
+
+
+Los Datos
+
+
+The moniker I use for techno productions, dj gigs and performances. For the past 10 years I have performed regularly and released music for a handful of small, underground dance focused labels.
+https://soundcloud.com/losdatos/445am-live-at-odyssey-12202015
+Include images of releases
+
+
+
+
+
+
+
+
+Acid Farm
+Live acid duo
+
+
+Include images of releases
+https://soundcloud.com/acidfarm
+
+
+Lightnoise
+Sound for contemporary dance
+
+
+A piece with choreographer Lu Yim. Performed at Oregon Contemporary (formerly Disjecta) in Portland, OR
+
+
+Excerpt: https://vimeo.com/94094383
+
+
+Light wash
+sound/light installation and performance
+
+
+Light Wash was a solo show at Composition Gallery in Portland, OR. An endless sound and light installation that culminated in a performance where an API of sound and light control was handed to a bill of artists who made their own work using the installation’s features and limitations.
+
+
+Performers:
+Lu Yim
+Keyon Gaskins
+Edward Sharp
+Alex Norman
+Christi Denton
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Student work (20 examples)
+
+
+Interactivity Lab build and resulting open houses
+Dome video
+Body image LTD video
+Aquarium video
+Clouds video
+2024 capstone footage
+Max’s google maps thing
+Meg Liu - video in 2025-microcontrollers-1
+Zane pdf in 2025-microcontrollers-1
+Zach bowman 2026/ucontrollers-ii video
+Dominic voz for_sonata 2017_sonatas
+Sound example from Frankie
+Processing example from Toby 
+Mother patch from golden (should be in my email)
+MFA thesis pics from Elena
+Harlan mahaffy Soundscape 2026/AP2 - turn patch into a video
+Elias jackson ocean ghosts 2024-cc1
+Station - hourGlass - 2017_spring_coding
+Crystal cortez - cortezCollage (in downloads folder on desktop) from d2l comp II 2019

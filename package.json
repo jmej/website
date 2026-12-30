@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "http-server": "^14.1.1",
+    "opencode-rate-limit": "^1.4.0"
+  }
+}
